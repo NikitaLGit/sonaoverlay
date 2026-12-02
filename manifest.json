@@ -1,0 +1,121 @@
+{
+  "manifest_version": 3,
+  "name": "Sona — Floating Music Player",
+  "version": "1.0.1",
+  "description": "An always-on-top music player for Yandex Music, Spotify, YouTube Music, SoundCloud, Apple Music and Deezer. Two fixed-size layouts, dynamic artwork colors, keyboard control.",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "tabs", "scripting", "windows"],
+  "host_permissions": [
+    "https://music.yandex.ru/*",
+    "https://music.yandex.com/*",
+    "https://music.yandex.by/*",
+    "https://music.yandex.kz/*",
+    "https://music.yandex.uz/*",
+    "https://open.spotify.com/*",
+    "https://music.youtube.com/*",
+    "https://www.youtube.com/*",
+    "https://youtube.com/*",
+    "https://m.youtube.com/*",
+    "https://soundcloud.com/*",
+    "https://www.soundcloud.com/*",
+    "https://m.soundcloud.com/*",
+    "https://music.apple.com/*",
+    "https://www.deezer.com/*",
+    "https://deezer.com/*",
+    "https://avatars.yandex.net/*",
+    "https://*.yandex.net/*",
+    "https://i.scdn.co/*",
+    "https://mosaic.scdn.co/*",
+    "https://*.scdn.co/*",
+    "https://i.ytimg.com/*",
+    "https://img.youtube.com/*",
+    "https://yt3.ggpht.com/*",
+    "https://*.ggpht.com/*",
+    "https://*.googleusercontent.com/*",
+    "https://i1.sndcdn.com/*",
+    "https://*.sndcdn.com/*",
+    "https://e-cdns-images.dzcdn.net/*",
+    "https://*.dzcdn.net/*",
+    "https://is1-ssl.mzstatic.com/*",
+    "https://*.mzstatic.com/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "action": {
+    "default_title": "Sona — open player",
+    "default_icon": {
+      "16": "src/icons/icon16.png",
+      "32": "src/icons/icon32.png",
+      "48": "src/icons/icon48.png",
+      "128": "src/icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "src/icons/icon16.png",
+    "32": "src/icons/icon32.png",
+    "48": "src/icons/icon48.png",
+    "128": "src/icons/icon128.png"
+  },
+  "commands": {
+    "toggle-player": {
+      "suggested_key": { "default": "Alt+Shift+P" },
+      "description": "Open or restore the floating player"
+    },
+    "toggle-playback": {
+      "suggested_key": { "default": "Alt+Shift+Space" },
+      "description": "Play or pause the active source"
+    },
+    "next-source": {
+      "suggested_key": { "default": "Alt+Shift+N" },
+      "description": "Switch to the next detected source"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://music.yandex.ru/*",
+        "https://music.yandex.com/*",
+        "https://music.yandex.by/*",
+        "https://music.yandex.kz/*",
+        "https://music.yandex.uz/*",
+        "https://open.spotify.com/*",
+        "https://music.youtube.com/*",
+        "https://www.youtube.com/*",
+        "https://youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://soundcloud.com/*",
+        "https://www.soundcloud.com/*",
+        "https://m.soundcloud.com/*",
+        "https://music.apple.com/*",
+        "https://www.deezer.com/*",
+        "https://deezer.com/*"
+      ],
+      "js": ["src/content/bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://music.yandex.ru/*",
+        "https://music.yandex.com/*",
+        "https://music.yandex.by/*",
+        "https://music.yandex.kz/*",
+        "https://music.yandex.uz/*",
+        "https://open.spotify.com/*",
+        "https://music.youtube.com/*",
+        "https://www.youtube.com/*",
+        "https://youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://soundcloud.com/*",
+        "https://www.soundcloud.com/*",
+        "https://m.soundcloud.com/*",
+        "https://music.apple.com/*",
+        "https://www.deezer.com/*",
+        "https://deezer.com/*"
+      ],
+      "js": ["src/content/content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

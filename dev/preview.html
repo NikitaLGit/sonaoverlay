@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Sona preview</title>
+    <link rel="stylesheet" href="../src/pages/player.css" />
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #0b0714;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      // Development-only harness: mocks the extension APIs so the real player
+      // page can be rendered and driven outside Chrome's extension context.
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const initialMode = params.get('mode') || 'full';
+        const PREFS_KEY = 'sona.prefs';
+
+        const store = {
+          [PREFS_KEY]: { mode: initialMode, dynamicBackground: params.get('dynamic') !== 'off' }
+        };
+        const changeListeners = [];
+        const ports = new Set();
+
+        const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+        function artwork(stops, sun, silhouette) {
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480">
+            <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="${stops[0]}"/><stop offset=".48" stop-color="${stops[1]}"/><stop offset=".78" stop-color="${stops[2]}"/><stop offset="1" stop-color="${stops[3]}"/>
+            </linearGradient></defs>
+            <rect width="480" height="480" fill="url(#g)"/>
+            <circle cx="${sun[0]}" cy="${sun[1]}" r="${sun[2]}" fill="${sun[3]}" opacity=".92"/>
+            <path d="M0 330 Q90 270 180 330 T480 305 V480 H0Z" fill="${stops[4]}" opacity=".88"/>
+            <path d="M0 372 Q130 315 260 372 T480 350 V480 H0Z" fill="${stops[3]}" opacity=".9"/>
+            ${silhouette ? `<g fill="#23152e" opacity=".94"><circle cx="138" cy="294" r="13"/><path d="M127 308h22l9 40h-13l-5 34h-4l-4-34h-5l-4 34h-4l-5-34h-13l9-40Z"/></g><path d="M126 286c-13-1-25 7-31 19 9-7 20-10 31-8-6 5-10 12-12 20 7-11 18-18 31-19-7-2-13-7-19-12Z" fill="#23152e" opacity=".82"/>` : ''}
+            <rect width="480" height="480" fill="#160d26" opacity=".06"/>
+          </svg>`;
+          return 'data:image/svg+xml,' + encodeURIComponent(svg);
+        }
+
+        const ART = {
+          dreamscape: artwork(
+            ['#7d5cff', '#b76adf', '#ff9c7d', '#ffcf9a', '#2a1838'],
+            [280, 236, 48, '#ffe3ae'],
+            true
+          ),
+          sunset: artwork(
+            ['#2c6cff', '#49b6e8', '#8ef0d0', '#0e3b56', '#082337'],
+            [310, 190, 54, '#eafff7'],
+            false
+          ),
+          night: artwork(
+            ['#160a3a', '#4a2f9c', '#b45cff', '#160a28', '#0b0618'],
+            [150, 160, 40, '#f2e6ff'],
+            false
+          ),
+          lavender: artwork(
+            ['#4b3cff', '#8d6dff', '#d9c8ff', '#20143c', '#120b22'],
+            [350, 150, 44, '#fff3d6'],
+            false
+          ),
+          golden: artwork(
+            ['#ff8a3d', '#ffbf5e', '#ffe6a7', '#3a1c2e', '#1b0e1c'],
+            [230, 210, 58, '#fff7d6'],
+            false
+          ),
+          snooze: artwork(
+            ['#2a2140', '#6b4a8f', '#c79ac9', '#1b1120', '#120a16'],
+            [300, 170, 46, '#f6e7ff'],
+            false
+          )
+        };
+
+        const SITES = [
+          {
+            site: 'yandex',
+            tracks: [
+              { title: 'Dreamscape', artist: 'The Midnight', album: 'Endless Summer', artwork: ART.dreamscape, duration: 232 },
+              { title: 'Sunset Drive', artist: 'Aurora Wave', album: 'Coastline', artwork: ART.sunset, duration: 251 },
+              { title: 'Nightcall', artist: 'Violet Hours', album: 'Afterglow', artwork: ART.night, duration: 258 }
+            ]
+          },
+          {
+            site: 'spotify',
+            tracks: [{ title: 'Lavender Haze', artist: 'Taylor Swift', album: 'Midnights', artwork: ART.lavender, duration: 203 }]
+          },
+          {
+            site: 'youtube',
+            tracks: [{ title: 'Golden Hour', artist: 'JVKE', album: 'this is what ____ feels like', artwork: ART.golden, duration: 209 }]
+          },
+          {
+            site: 'apple',
+            tracks: [{ title: 'Snooze', artist: 'SZA', album: 'SOS', artwork: ART.snooze, duration: 201 }]
+          }
+        ];
+
+        const state = {
+          activeSite: 'yandex',
+          trackIndex: 0,
+          paused: false,
+          basePosition: 84,
+          baseAt: performance.now(),
+          volume: 0.8,
+          muted: false,
+          shuffle: false,
+          repeat: false,
+          pinned: null
+        };
+
+        function siteEntry(site) {
+          return SITES.find((entry) => entry.site === site) || SITES[0];
+        }
+
+        function activeTrack() {
+          const entry = siteEntry(state.activeSite);
+          return entry.tracks[state.trackIndex % entry.tracks.length];
+        }
+
+        function positionNow() {
+          const track = activeTrack();
+          const raw = state.paused ? state.basePosition : state.basePosition + (performance.now() - state.baseAt) / 1000;
+          return Math.min(track.duration, Math.max(0, raw));
+        }
+
+        function freeze() {
+          state.basePosition = positionNow();
+          state.baseAt = performance.now();
+        }
+
+        function setPaused(value) {
+          freeze();
+          state.paused = value;
+        }
+
+        function buildSnapshot() {
+          const track = activeTrack();
+          const duration = track.duration;
+          const active = {
+            key: 'tab:' + state.activeSite,
+            site: state.activeSite,
+            url: 'https://example.com/',
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            artwork: track.artwork,
+            duration,
+            position: positionNow(),
+            paused: state.paused,
+            volume: state.volume,
+            muted: state.muted,
+            canNext: true,
+            canPrev: true,
+            canSeek: true,
+            canShuffle: true,
+            canRepeat: true,
+            shuffle: state.shuffle,
+            repeat: state.repeat,
+            hasMedia: true,
+            lastActiveAt: Date.now(),
+            updatedAt: Date.now()
+          };
+
+          const sources = SITES.map((entry) => {
+            if (entry.site === state.activeSite) return active;
+            const other = entry.tracks[0];
+            return {
+              key: 'tab:' + entry.site,
+              site: entry.site,
+              url: 'https://example.com/',
+              title: other.title,
+              artist: other.artist,
+              album: other.album,
+              artwork: other.artwork,
+              duration: other.duration,
+              position: 0,
+              paused: true,
+              volume: state.volume,
+              muted: false,
+              canNext: true,
+              canPrev: true,
+              canSeek: true,
+              canShuffle: true,
+              canRepeat: true,
+              shuffle: false,
+              repeat: false,
+              hasMedia: true,
+              lastActiveAt: 0,
+              updatedAt: Date.now()
+            };
+          });
+
+          const groups = SITES.map((entry) => ({
+            site: entry.site,
+            key: 'tab:' + entry.site,
+            playing: entry.site === state.activeSite && !state.paused ? 1 : 0,
+            count: 1
+          }));
+
+          return {
+            type: 'snapshot',
+            now: Date.now(),
+            pinned: state.pinned,
+            activeKey: active.key,
+            active,
+            sources,
+            groups
+          };
+        }
+
+        function broadcast() {
+          const snapshot = buildSnapshot();
+          for (const port of ports) {
+            for (const listener of port._listeners) {
+              try {
+                listener(snapshot);
+              } catch {}
+            }
+          }
+        }
+
+        function command(action, value) {
+          switch (action) {
+            case 'playpause': {
+              const wasPaused = state.paused;
+              setPaused(!wasPaused);
+              if (wasPaused && positionNow() >= activeTrack().duration) {
+                state.basePosition = 0;
+                state.baseAt = performance.now();
+              }
+              break;
+            }
+            case 'next': {
+              state.trackIndex += 1;
+              state.basePosition = 0;
+              state.baseAt = performance.now();
+              state.paused = false;
+              break;
+            }
+            case 'prev': {
+              state.trackIndex -= 1;
+              state.basePosition = 0;
+              state.baseAt = performance.now();
+              state.paused = false;
+              break;
+            }
+            case 'seek': {
+              if (Number.isFinite(value)) {
+                state.basePosition = clamp(Number(value), 0, activeTrack().duration);
+                state.baseAt = performance.now();
+              }
+              break;
+            }
+            case 'volume': {
+              if (Number.isFinite(value)) {
+                state.volume = clamp(Number(value), 0, 1);
+                state.muted = false;
+              }
+              break;
+            }
+            case 'mute':
+              state.muted = !state.muted;
+              break;
+            case 'shuffle':
+              state.shuffle = !state.shuffle;
+              break;
+            case 'repeat':
+              state.repeat = !state.repeat;
+              break;
+            default:
+              break;
+          }
+          broadcast();
+        }
+
+        function makePort() {
+          const port = {
+            _listeners: [],
+            onMessage: {
+              addListener(fn) {
+                port._listeners.push(fn);
+              }
+            },
+            onDisconnect: { addListener() {} },
+            postMessage(message) {
+              if (!message || typeof message !== 'object') return;
+              if (message.t === 'ui:command') {
+                command(message.action, message.value);
+                return;
+              }
+              if (message.t === 'ui:select') {
+                if (typeof message.key === 'string' && message.key.startsWith('tab:')) {
+                  const site = message.key.slice(4);
+                  if (SITES.some((entry) => entry.site === site)) {
+                    if (site !== state.activeSite) {
+                      state.activeSite = site;
+                      state.trackIndex = 0;
+                      state.basePosition = 0;
+                      state.baseAt = performance.now();
+                      state.paused = false;
+                    }
+                    state.pinned = message.key;
+                  }
+                } else {
+                  state.pinned = null;
+                }
+                broadcast();
+                return;
+              }
+              if (message.t === 'ui:init') {
+                setTimeout(broadcast, 40);
+              }
+            },
+            disconnect() {
+              ports.delete(port);
+            }
+          };
+          ports.add(port);
+          setTimeout(broadcast, 80);
+          return port;
+        }
+
+        function emitStorage(items) {
+          const changes = {};
+          for (const key of Object.keys(items)) changes[key] = { newValue: items[key] };
+          for (const listener of changeListeners) {
+            try {
+              listener(changes, 'local');
+            } catch {}
+          }
+        }
+
+        const mock = {
+          runtime: {
+            id: 'sona-preview',
+            connect() {
+              return makePort();
+            },
+            sendMessage() {
+              return Promise.resolve({ ok: true });
+            },
+            getURL(path) {
+              return path;
+            }
+          },
+          storage: {
+            local: {
+              async get(keys) {
+                if (keys == null) return { ...store };
+                if (typeof keys === 'string') return { [keys]: store[keys] };
+                if (Array.isArray(keys)) {
+                  const out = {};
+                  for (const key of keys) if (key in store) out[key] = store[key];
+                  return out;
+                }
+                const out = {};
+                for (const key of Object.keys(keys)) out[key] = key in store ? store[key] : keys[key];
+                return out;
+              },
+              async set(items) {
+                Object.assign(store, items);
+                emitStorage(items);
+              },
+              async remove(keys) {
+                const list = Array.isArray(keys) ? keys : [keys];
+                for (const key of list) delete store[key];
+              }
+            },
+            onChanged: {
+              addListener(fn) {
+                changeListeners.push(fn);
+              }
+            }
+          },
+          commands: {
+            async getAll() {
+              return [
+                { name: 'toggle-player', shortcut: 'Alt+Shift+P' },
+                { name: 'toggle-playback', shortcut: 'Alt+Shift+Space' },
+                { name: 'next-source', shortcut: 'Alt+Shift+N' }
+              ];
+            }
+          }
+        };
+
+        try {
+          Object.defineProperty(window, 'chrome', { value: mock, configurable: true });
+        } catch {
+          window.chrome = mock;
+        }
+
+        // Let the preview show the float affordance; the mock window rejects
+        // the request exactly like a missing user gesture would.
+        window.documentPictureInPicture = {
+          window: null,
+          requestWindow() {
+            return Promise.reject(new Error('Preview cannot open Document PiP'));
+          }
+        };
+      })();
+    </script>
+    <script src="../src/pages/player.js"></script>
+  </body>
+</html>
