@@ -9,7 +9,17 @@
  * shortcuts, and use the media element directly for transport/seek/volume.
  */
 (() => {
-  if (window.__sonaContentLoaded) return;
+  // A page keeps the isolated-world globals and timers after the extension is
+  // reloaded/updated, but its chrome.runtime is invalidated. Re-injection must
+  // replace such a dead instance instead of trusting the old marker, otherwise
+  // every later command on that tab is lost until a full page reload.
+  let contextAlive = false;
+  try {
+    contextAlive = Boolean(chrome.runtime && chrome.runtime.id);
+  } catch {
+    contextAlive = false;
+  }
+  if (window.__sonaContentLoaded && contextAlive) return;
   window.__sonaContentLoaded = true;
 
   /* ---------------------------------------------------------------- */
@@ -128,7 +138,13 @@
     const data = event.data;
     if (!data || data.__sona !== 'mediaSession') return;
     mediaSessionPayload = data.payload || null;
+    reportSoon(120);
   });
+
+  function bridgedMedia() {
+    const media = mediaSessionPayload && mediaSessionPayload.media;
+    return media && media.hasMedia ? media : null;
+  }
 
   function absolute(url) {
     try {
@@ -304,18 +320,33 @@
   let lastReportAt = 0;
   let pendingReport = 0;
 
+  function localMediaState(media) {
+    return {
+      hasMedia: true,
+      paused: Boolean(media.paused),
+      position: Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0,
+      duration: Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0,
+      volume: Number.isFinite(media.volume) ? media.volume : 1,
+      muted: Boolean(media.muted)
+    };
+  }
+
   function buildState() {
-    const media = findMedia();
+    const local = findMedia();
     const meta = mediaSessionPayload || {};
+    // The MAIN-world bridge sees detached <audio> objects (new Audio()) that a
+    // DOM query from this world cannot reach. Prefer it when it reports a live
+    // element; fall back to the element found here.
+    const info = bridgedMedia() || (local ? localMediaState(local) : null);
     const title = (meta.title || '').trim() || textFrom(site.title) || cleanDocumentTitle() || 'Unknown track';
     const artist = (meta.artist || '').trim() || textFrom(site.artist);
     const album = (meta.album || '').trim();
     const artwork = bestArtwork(meta.artwork) || imageFrom(site.artwork);
-    const paused = media ? media.paused : meta.playbackState ? meta.playbackState !== 'playing' : true;
-    const duration = media && Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
-    const position = media && Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0;
-    const volume = media && Number.isFinite(media.volume) ? media.volume : 1;
-    const muted = media ? media.muted : false;
+    const paused = info ? info.paused : meta.playbackState ? meta.playbackState !== 'playing' : true;
+    const duration = info ? info.duration : 0;
+    const position = info ? info.position : 0;
+    const volume = info ? info.volume : 1;
+    const muted = info ? info.muted : false;
 
     return {
       site: siteId,
@@ -329,10 +360,10 @@
       paused,
       volume,
       muted,
-      hasMedia: Boolean(media),
+      hasMedia: Boolean(info),
       canNext: Boolean(site.next && site.next.length) || Boolean(site.keys && site.keys.next),
       canPrev: Boolean(site.prev && site.prev.length) || Boolean(site.keys && site.keys.prev),
-      canSeek: Boolean(media),
+      canSeek: Boolean(info),
       canShuffle: Boolean(site.shuffle && site.shuffle.length),
       canRepeat: Boolean(site.repeat && site.repeat.length),
       shuffle: Boolean(site.shuffle && site.shuffle.length) && isPressed(site.shuffle),
@@ -387,10 +418,22 @@
     return Math.min(max, Math.max(min, value));
   }
 
+  function sendMediaCommand(action, value) {
+    try {
+      window.postMessage({ __sona: 'command', action, value }, '*');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function handleCommand(action, value) {
     const media = findMedia();
+    // The bridge owns the element that actually plays (it may be detached).
+    const viaBridge = Boolean(bridgedMedia());
     switch (action) {
       case 'playpause': {
+        if (viaBridge && sendMediaCommand('playpause')) break;
         if (media) {
           if (media.paused) {
             const promise = media.play();
@@ -414,6 +457,7 @@
         if (!clickAny(site.prev)) dispatchKey(site.keys && site.keys.prev);
         break;
       case 'seek':
+        if (viaBridge && sendMediaCommand('seek', value)) break;
         if (media && Number.isFinite(value)) {
           const target = Number(value);
           const max = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : target;
@@ -423,6 +467,7 @@
         }
         break;
       case 'volume':
+        if (viaBridge && sendMediaCommand('volume', value)) break;
         if (media && Number.isFinite(value)) {
           const volume = clamp(Number(value), 0, 1);
           try {
@@ -432,6 +477,7 @@
         }
         break;
       case 'mute':
+        if (viaBridge && sendMediaCommand('mute')) break;
         if (media) {
           try {
             media.muted = !media.muted;
@@ -465,6 +511,9 @@
   /* ---------------------------------------------------------------- */
 
   attachMedia(findMedia());
+  try {
+    window.postMessage({ __sona: 'request-state' }, '*');
+  } catch {}
   setInterval(() => {
     reportSoon(0);
     const media = findMedia();

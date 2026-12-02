@@ -1205,6 +1205,10 @@
       }
       return;
     }
+    if (message.type === 'close-pip') {
+      closeFloat();
+      return;
+    }
     if (message.type === 'toast' && message.message) {
       showToast(message.message);
     }
@@ -1369,12 +1373,13 @@
       }, 250);
       return;
     }
-    post('ui:close-dock');
-    setTimeout(() => {
+    if (!post('ui:close-dock')) {
+      // Only the player page's own window/tab can be closed here; the worker is
+      // unreachable, and window.close() cannot affect any other browsing context.
       try {
         window.close();
       } catch {}
-    }, 250);
+    }
   }
 
   /* ---------------------------------------------------------------- */

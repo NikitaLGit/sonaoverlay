@@ -33,8 +33,10 @@ and keeps working while you live in another application.
 1. Open `chrome://extensions`.
 2. Enable **Developer mode**.
 3. **Load unpacked** and select this directory.
-4. After installing, reload any already-open music tab once so the content script
-   can attach.
+4. Open tabs are re-attached automatically (install/update triggers a scan, and
+   a failed command re-injects the content script). Reload an already-playing
+   tab only if its player created a detached audio element before the extension
+   was installed.
 
 No build step and no npm dependencies.
 
@@ -82,7 +84,9 @@ companion would be needed for true media-key capture outside Chrome.
 Artist, title and artwork prefer `navigator.mediaSession.metadata` (read through
 a MAIN-world bridge) and fall back to per-site DOM selectors. Transport uses the
 site's own buttons where possible, synthetic site shortcuts next, and the actual
-HTMLMediaElement for play/pause, seek and volume.
+HTMLMediaElement for play/pause, seek and volume. The bridge keeps a registry of
+the page's media elements, including detached `new Audio()` objects that are not
+in the DOM, so transport and progress work on those players too.
 
 ## Architecture in one paragraph
 
@@ -115,8 +119,9 @@ evaluation.
   `resizable: false` for extension windows, so a manual edge drag is still
   possible; it is not persisted and the next mode switch restores the fixed
   size. Only the dock position is stored.
-- After installing/updating the extension, reload open music tabs so content
-  scripts reattach.
+- After installing/updating the extension, existing tabs recover on the first
+  command or tab scan; a page reload is only needed when a player created its
+  detached audio element before the extension was installed.
 
 The full capability matrix and the path to a native companion are in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

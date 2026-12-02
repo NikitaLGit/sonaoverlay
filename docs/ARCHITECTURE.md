@@ -67,10 +67,11 @@ audio; the service worker relays commands. Window focus is irrelevant.
 
 ### Content scripts
 
-`src/content/bridge.js` (MAIN world) mirrors `navigator.mediaSession.metadata`
-and `playbackState` into the isolated world every 750 ms and on visibility
-changes. This is the only way to see the page's MediaSession object; isolated
-worlds share the DOM but not JS objects.
+`src/content/bridge.js` (MAIN world):
+
+- mirrors `navigator.mediaSession.metadata` and `playbackState` into the isolated world every 750 ms and on visibility changes;
+- keeps a registry of the page's real media elements, including detached `new Audio()` objects that players such as Yandex Music and Spotify never attach to the DOM (a DOM query from the isolated world cannot see them). It hooks `HTMLMediaElement.play`/`load` and the `Audio` constructor at `document_start`, and scans the document plus same-origin frames;
+- reports that element's `paused`/position/duration/volume state and executes `playpause`/`seek`/`volume`/`mute` on it, so transport works even when the audio element is not in the DOM.
 
 `src/content/content.js` (isolated world):
 
@@ -133,14 +134,18 @@ sequenceDiagram
 
 Close semantics:
 
+- Closing the player closes exactly one tab — the verified `player.html` tab that
+  asked. No code path calls `chrome.windows.remove`, so a close can never take
+  the user's browser window (or its unrelated tabs) with it. A popup window
+  closes because its only tab is removed.
 - PiP opened from a dock **popup**: closing PiP closes the minimized popup too.
   The PiP was the only visible surface.
 - PiP opened from the player running in a **normal tab** (popup creation failed),
-  or from a tab the user opened manually: closing PiP only closes PiP. The
-  background searches for popup windows only, so it can never close or resize
-  the user's regular browser window.
-- Closing the dock (X) closes the PiP automatically because a PiP window cannot
-  outlive its opener.
+  or from a tab the user opened manually: closing PiP only closes PiP. Window
+  operations (minimize, resize, restore) are applied only to a popup window
+  verified to host the player page, never to a regular browser window.
+- Closing the dock (X) first asks the dock page to close its PiP window, then
+  removes the dock tab; a PiP window cannot outlive its opener.
 
 ## Message protocol
 

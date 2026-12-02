@@ -370,22 +370,62 @@ async function getModeAndBounds() {
   };
 }
 
-async function findDockWindow() {
+function isPlayerUrl(url) {
+  return typeof url === 'string' && url.startsWith(PLAYER_URL);
+}
+
+async function isPlayerTab(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    return Boolean(tab && isPlayerUrl(tab.url));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Finds the dock page's tab. Window-handling APIs are only ever applied to a
+ * window known to be the dedicated popup we created; a player page opened in a
+ * regular tab must never drag the user's browser window into Sona's lifecycle
+ * (minimize, resize, close).
+ */
+async function findDockTab() {
+  if (dockTabId != null) {
+    try {
+      const tab = await chrome.tabs.get(dockTabId);
+      if (tab && isPlayerUrl(tab.url)) {
+        let popup = false;
+        try {
+          popup = (await chrome.windows.get(tab.windowId)).type === 'popup';
+        } catch {}
+        if (popup) appWindowId = tab.windowId;
+        else appWindowId = null;
+        return { tabId: tab.id, windowId: tab.windowId, popup };
+      }
+    } catch {}
+    dockTabId = null;
+  }
   try {
     const wins = await chrome.windows.getAll({ populate: true });
     for (const win of wins) {
-      // Only the dedicated popup window is safe to minimize/restore/close.
-      // A player opened in a regular tab shares the user's browser window and
-      // must never drag that window's lifecycle into Sona's.
-      if (win.type !== 'popup') continue;
-      for (const tab of win.tabs || []) {
-        if (tab.url && tab.url.startsWith(PLAYER_URL)) return win.id;
-      }
+      const tabs = win.tabs || [];
+      const tab = tabs.find((t) => isPlayerUrl(t.url));
+      if (!tab) continue;
+      dockTabId = tab.id;
+      const popup = win.type === 'popup';
+      if (popup) appWindowId = win.id;
+      else appWindowId = null;
+      return { tabId: tab.id, windowId: win.id, popup };
     }
   } catch {
     // Ignore; a new window will be created.
   }
   return null;
+}
+
+async function ensureDockWindow() {
+  const info = await findDockTab();
+  return info && info.popup ? info.windowId : null;
 }
 
 function postToDock(payload) {
@@ -399,13 +439,6 @@ function postToDock(payload) {
   }
 }
 
-async function ensureAppWindow() {
-  if (appWindowId != null) return appWindowId;
-  const found = await findDockWindow();
-  if (found != null) appWindowId = found;
-  return appWindowId;
-}
-
 async function openPlayer() {
   await ready;
 
@@ -413,23 +446,20 @@ async function openPlayer() {
   // focusing the PiP window and restoring itself.
   if (postToDock({ type: 'focus' })) return;
 
-  if (appWindowId != null) {
+  const existing = await findDockTab();
+  if (existing) {
     try {
-      await chrome.windows.update(appWindowId, { state: 'normal', focused: true });
+      if (existing.popup) {
+        await chrome.windows.update(existing.windowId, { state: 'normal', focused: true });
+      } else {
+        await chrome.tabs.update(existing.tabId, { active: true });
+        await chrome.windows.update(existing.windowId, { focused: true });
+      }
       postToDock({ type: 'focus' });
       return;
     } catch {
       appWindowId = null;
     }
-  }
-
-  const existing = await findDockWindow();
-  if (existing != null) {
-    appWindowId = existing;
-    try {
-      await chrome.windows.update(existing, { state: 'normal', focused: true });
-    } catch {}
-    return;
   }
 
   const bounds = await getModeAndBounds();
@@ -458,41 +488,44 @@ async function openPlayer() {
 }
 
 async function closeDock(port) {
-  const tabId = port && port.sender && port.sender.tab ? port.sender.tab.id : null;
-  if (typeof tabId === 'number') {
-    try {
-      await chrome.tabs.remove(tabId);
-      return;
-    } catch {}
+  // Close exactly one tab: the player page that asked. `chrome.windows.remove`
+  // is deliberately not used anywhere, so no code path can close a browser
+  // window (or its unrelated tabs) by accident.
+  let tabId = port && port.sender && port.sender.tab ? port.sender.tab.id : null;
+  if (!Number.isInteger(tabId) || !(await isPlayerTab(tabId))) tabId = null;
+  if (tabId == null) {
+    const info = await findDockTab();
+    if (info) tabId = info.tabId;
   }
-  const winId = await ensureAppWindow();
-  if (winId == null) return;
+  if (tabId == null) return;
+
+  // A PiP window cannot outlive its opener document. Close it first so the tab
+  // removal never tears down a live floating window.
+  if (appPipOpen) {
+    postToDock({ type: 'close-pip' });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
   try {
-    await chrome.windows.remove(winId);
+    await chrome.tabs.remove(tabId);
   } catch {}
-  appWindowId = null;
 }
 
 async function restoreDock() {
-  const winId = await ensureAppWindow();
-  if (winId != null) {
-    try {
-      await chrome.windows.update(winId, { state: 'normal', focused: true });
-    } catch {}
-    return;
-  }
-  // The fallback surface may be a regular tab (popup creation failed).
-  if (dockTabId == null) return;
+  const info = await findDockTab();
+  if (!info) return;
   try {
-    const tab = await chrome.tabs.get(dockTabId);
-    await chrome.tabs.update(dockTabId, { active: true });
-    if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
+    if (info.popup) {
+      await chrome.windows.update(info.windowId, { state: 'normal', focused: true });
+    } else {
+      await chrome.tabs.update(info.tabId, { active: true });
+      await chrome.windows.update(info.windowId, { focused: true });
+    }
   } catch {}
 }
 
 async function minimizeDock() {
-  const winId = await ensureAppWindow();
-  if (winId == null) return;
+  const winId = await ensureDockWindow();
+  if (winId == null) return; // never minimize a regular browser window
   try {
     await chrome.windows.update(winId, { state: 'minimized' });
   } catch {}
@@ -502,8 +535,8 @@ async function resizeDock(mode) {
   if (appPipOpen) return;
   const size = DEFAULT_SIZES[mode];
   if (!size) return;
-  const winId = await ensureAppWindow();
-  if (winId == null) return;
+  const winId = await ensureDockWindow();
+  if (winId == null) return; // never resize a regular browser window
   try {
     const current = await chrome.windows.get(winId);
     const patch = { width: size.width, height: size.height };
@@ -514,14 +547,16 @@ async function resizeDock(mode) {
 
 async function handlePipClosed() {
   appPipOpen = false;
-  let winId = appWindowId;
-  if (winId == null) winId = await findDockWindow();
-  if (winId == null) return;
+  const info = await findDockTab();
+  if (!info || !info.popup) return; // never close a user's window or tab
   try {
-    const win = await chrome.windows.get(winId);
-    if (win.type === 'popup' && win.state === 'minimized') {
-      // PiP was the only visible surface; closing it ends the session.
-      await chrome.windows.remove(winId);
+    const win = await chrome.windows.get(info.windowId);
+    if (win.state === 'minimized') {
+      // PiP was the only visible surface; closing it ends the session. Removing
+      // the popup's only tab closes that window and nothing else.
+      try {
+        await chrome.tabs.remove(info.tabId);
+      } catch {}
       appWindowId = null;
     }
   } catch {
