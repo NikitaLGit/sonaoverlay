@@ -38,8 +38,14 @@
   let lastSentAt = 0;
   let sendTimer = 0;
 
+  // Cross-realm safe: elements inside same-origin iframes fail `instanceof
+  // HTMLMediaElement` against this window's constructor.
+  function isMediaElement(el) {
+    return Boolean(el) && typeof el.play === 'function' && typeof el.pause === 'function' && 'paused' in el;
+  }
+
   function remember(el) {
-    if (!el || !(el instanceof HTMLMediaElement) || registry.has(el)) return;
+    if (!isMediaElement(el) || registry.has(el)) return;
     registry.set(el, Date.now());
     for (const name of MEDIA_EVENTS) {
       try {
@@ -49,7 +55,7 @@
   }
 
   function touch(el) {
-    if (!el || !(el instanceof HTMLMediaElement)) return;
+    if (!isMediaElement(el)) return;
     registry.set(el, Date.now());
     scheduleSend(80);
   }
@@ -296,6 +302,22 @@
       Wrapped.prototype = NativeAudio.prototype;
       Object.defineProperty(Wrapped, '__sonaMediaWrapped', { value: true });
       window.Audio = Wrapped;
+    }
+  } catch {}
+
+  // Players such as Yandex Music create a detached <audio> through
+  // document.createElement() and may replace play() on the instance, so the
+  // prototype hook above never sees it. Remember media at creation time.
+  try {
+    const proto = Document.prototype;
+    if (!proto.__sonaCreatePatched) {
+      const nativeCreate = proto.createElement;
+      proto.createElement = function (tag, options) {
+        const el = nativeCreate.call(this, tag, options);
+        if (tag === 'audio' || tag === 'video' || tag === 'AUDIO' || tag === 'VIDEO') remember(el);
+        return el;
+      };
+      Object.defineProperty(proto, '__sonaCreatePatched', { value: true, configurable: true });
     }
   } catch {}
 

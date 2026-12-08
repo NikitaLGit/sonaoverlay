@@ -26,16 +26,45 @@
   /* Site adapters                                                     */
   /* ---------------------------------------------------------------- */
 
+  // The 2026 Next.js player renders transport in a fixed bottom bar whose
+  // classes are CSS-module hashes; match the stable prefix. Card play buttons
+  // share aria-label="Playback", so always scope to the bar.
+  const YANDEX_BAR = '[class*="PlayerBarDesktopWithBackgroundProgressBar_playerBar"]';
+
   const ADAPTERS = {
     yandex: {
+      // The site's own controls drive its player/state machine, and the media
+      // element may be detached and instance-patched; click them first.
+      uiTransport: true,
       title: ['.track__title', '[data-test-id="track-title"]', '.player-controls__track-info .track__title'],
       artist: ['.track__artists', '[data-test-id="track-artists"]', '.player-controls__track-info .track__artists'],
       artwork: ['.player-controls__track-item .cover__image img', '.player-controls .cover__image img', '[data-test-id="track-cover"] img'],
-      next: ['[data-test-id="next-button"]', '.player-controls__btn_next', 'button[aria-label="Следующий трек"]', 'button[aria-label="Next track"]'],
-      prev: ['[data-test-id="prev-button"]', '.player-controls__btn_prev', 'button[aria-label="Предыдущий трек"]', 'button[aria-label="Previous track"]'],
-      play: ['button[aria-label="Воспроизведение"]', '.player-controls__btn_play', 'button[aria-label="Пауза"]', 'button[aria-label="Pause"]'],
-      shuffle: ['button[aria-label="Перемешивание"]', 'button[aria-label="Перемешать"]', 'button[aria-label="Shuffle"]'],
-      repeat: ['button[aria-label="Повтор"]', 'button[aria-label="Repeat"]'],
+      next: [
+        `${YANDEX_BAR} button[aria-label="Next song"]`,
+        '[data-test-id="next-button"]',
+        '.player-controls__btn_next',
+        'button[aria-label="Следующий трек"]',
+        'button[aria-label="Next track"]'
+      ],
+      prev: [
+        `${YANDEX_BAR} button[aria-label="Previous song"]`,
+        '[data-test-id="prev-button"]',
+        '.player-controls__btn_prev',
+        'button[aria-label="Предыдущий трек"]',
+        'button[aria-label="Previous track"]'
+      ],
+      play: [
+        `${YANDEX_BAR} button[aria-label="Playback"]`,
+        'button[aria-label="Воспроизведение"]',
+        '.player-controls__btn_play',
+        'button[aria-label="Пауза"]',
+        'button[aria-label="Pause"]'
+      ],
+      shuffle: [`${YANDEX_BAR} button[aria-label="Shuffle"]`, 'button[aria-label="Перемешивание"]', 'button[aria-label="Перемешать"]', 'button[aria-label="Shuffle"]'],
+      repeat: [`${YANDEX_BAR} button[aria-label="Repeat"]`, 'button[aria-label="Повтор"]', 'button[aria-label="Repeat"]'],
+      mute: [`${YANDEX_BAR} button[aria-label="Turn off sound"]`, `${YANDEX_BAR} button[aria-label="Turn on sound"]`],
+      seek: [`${YANDEX_BAR} input[type="range"][aria-label="Manage time code"]`],
+      volume: [`${YANDEX_BAR} input[type="range"][aria-label="Manage volume"]`],
       keys: { next: { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true }, prev: { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true } }
     },
     spotify: {
@@ -226,12 +255,51 @@
   }
 
   function clickAny(selectors) {
-    const el = findClickable(selectors);
-    if (el && typeof el.click === 'function') {
-      el.click();
-      return true;
+    if (!selectors) return false;
+    for (const selector of selectors) {
+      let el = null;
+      try {
+        el = document.querySelector(selector);
+      } catch {
+        continue;
+      }
+      if (!el) el = deepFind(document, selector);
+      if (!el) continue;
+      if ('disabled' in el && el.disabled) continue;
+      if (typeof el.click === 'function') {
+        el.click();
+        return true;
+      }
     }
     return false;
+  }
+
+  // React tracks a range input's value; a plain `.value =` write is ignored.
+  // Go through the native setter and fire the event React maps to onChange.
+  function setRangeValue(selectors, value) {
+    const input = findClickable(selectors);
+    if (!input || input.tagName !== 'INPUT' || input.type !== 'range') return false;
+    const max = Number(input.max);
+    if (!Number.isFinite(max) || max <= 0 || !Number.isFinite(value)) return false;
+    const min = Number(input.min) || 0;
+    const next = clamp(Number(value), min, max);
+    try {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, String(next));
+    } catch {
+      return false;
+    }
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  function readRange(selectors) {
+    const input = findClickable(selectors);
+    if (!input || input.tagName !== 'INPUT' || input.type !== 'range') return null;
+    const max = Number(input.max);
+    if (!Number.isFinite(max) || max <= 0) return null;
+    return { value: Number(input.value), max };
   }
 
   function isPressed(selectors) {
@@ -345,8 +413,19 @@
     const paused = info ? info.paused : meta.playbackState ? meta.playbackState !== 'playing' : true;
     const duration = info ? info.duration : 0;
     const position = info ? info.position : 0;
-    const volume = info ? info.volume : 1;
-    const muted = info ? info.muted : false;
+    let volume = info ? info.volume : 1;
+    let muted = info ? info.muted : false;
+    // Yandex applies volume/mute inside its player state (Web Audio gain), so
+    // mirror its own slider and mute button instead of the media element.
+    if (site.volume) {
+      const range = readRange(site.volume);
+      if (range) volume = clamp(range.value / range.max, 0, 1);
+    }
+    if (site.mute) {
+      const muteButton = findClickable(site.mute);
+      const label = muteButton && muteButton.getAttribute('aria-label');
+      if (label) muted = /^Turn on sound$/i.test(label);
+    }
 
     return {
       site: siteId,
@@ -433,6 +512,7 @@
     const viaBridge = Boolean(bridgedMedia());
     switch (action) {
       case 'playpause': {
+        if (site.uiTransport && clickAny(site.play)) break;
         if (viaBridge && sendMediaCommand('playpause')) break;
         if (media) {
           if (media.paused) {
@@ -457,6 +537,7 @@
         if (!clickAny(site.prev)) dispatchKey(site.keys && site.keys.prev);
         break;
       case 'seek':
+        if (site.seek && setRangeValue(site.seek, value)) break;
         if (viaBridge && sendMediaCommand('seek', value)) break;
         if (media && Number.isFinite(value)) {
           const target = Number(value);
@@ -467,6 +548,7 @@
         }
         break;
       case 'volume':
+        if (site.volume && setRangeValue(site.volume, value)) break;
         if (viaBridge && sendMediaCommand('volume', value)) break;
         if (media && Number.isFinite(value)) {
           const volume = clamp(Number(value), 0, 1);
@@ -477,6 +559,7 @@
         }
         break;
       case 'mute':
+        if (site.mute && clickAny(site.mute)) break;
         if (viaBridge && sendMediaCommand('mute')) break;
         if (media) {
           try {

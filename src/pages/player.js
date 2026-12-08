@@ -66,7 +66,7 @@
   };
 
   const LOGOS = {
-    yandex: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#FFD21E"/><path d="M15.4 5.6v8.2a2.6 2.6 0 1 1-1.5-2.35V8.1l-4.4.95v5.75a2.6 2.6 0 1 1-1.5-2.35V7.4l7.4-1.8Z" fill="#171717"/></svg>`,
+    yandex: `<svg viewBox="0 0 144 144" aria-hidden="true"><rect width="144" height="144" rx="41" fill="#110503"/><path fill="#FFEE00" d="m130.863 57.739-.468-2.327-19.788-3.457 11.498-15.557-1.337-1.462-16.913 8.11 2.139-21.54-1.738-.997-10.295 17.418L82.395 12H80.39l2.74 25.064-29.08-23.269-2.474.732 22.396 28.122-44.323-14.76-2.006 2.261L67.22 52.686l-54.618 4.521-.602 3.39 56.757 6.184-47.33 39.157 2.005 2.726 56.356-30.648-11.164 53.983h3.41l21.592-50.792 13.17 39.756 2.34-1.795-5.415-40.42 20.524 23.268 1.337-2.128-15.711-28.853 21.928 8.111.201-2.46-19.655-14.493 18.518-4.454Z"/></svg>`,
     spotify: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#1DB954"/><path d="M6.3 9.3c3.9-1.15 8.2-.75 11.5 1.2M7 12.35c3.2-.95 6.8-.6 9.7 1.05M7.7 15.4c2.6-.75 5.5-.45 7.9.9" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>`,
     youtube: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="5" width="21" height="14" rx="4.4" fill="#FF0033"/><path d="M10 9.2v5.6l5-2.8-5-2.8Z" fill="#fff"/></svg>`,
     youtubeMain: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="5" width="21" height="14" rx="4.4" fill="#FF0033"/><path d="M10 9.2v5.6l5-2.8-5-2.8Z" fill="#fff"/></svg>`,
