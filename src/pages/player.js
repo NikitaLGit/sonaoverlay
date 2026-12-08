@@ -3,12 +3,13 @@
 /**
  * Sona player surface.
  *
- * The same page runs in two places:
- *  - the dock window (surface=dock), created by the service worker;
+ * The same page runs in three places:
+ *  - the toolbar popup (default_popup), anchored under the extension icon;
+ *  - a detached popup window (surface=window), created by the service worker;
  *  - an iframe inside the Document Picture-in-Picture window (surface=pip),
- *    which the dock opens after a user gesture.
+ *    which the detached window opens after a user gesture.
  *
- * Both surfaces talk to the service worker through one port, so no window
+ * All surfaces talk to the service worker through one port, so no window
  * focus is required for playback control and every surface stays in sync.
  */
 (() => {
@@ -23,8 +24,8 @@
   const PREFS_KEY = 'sona.prefs';
   const MODES = ['full', 'compact'];
   const MODE_CONTENT = {
-    full: { width: 620, height: 420 },
-    compact: { width: 560, height: 176 }
+    full: { width: 620, height: 540 },
+    compact: { width: 560, height: 150 }
   };
   const DEFAULT_PREFS = { mode: 'full', dynamicBackground: true };
   const DEFAULT_PALETTE = ['#9c8cff', '#6f8cff', '#ff9bc8'];
@@ -36,13 +37,28 @@
     }
   })();
 
-  let surface = 'dock';
+  // The toolbar popup is the default surface (`default_popup` in the manifest),
+  // the detached window and the PiP iframe set their own query parameter.
+  let surface = 'popup';
   try {
-    if (new URLSearchParams(location.search).get('surface') === 'pip') surface = 'pip';
+    const param = new URLSearchParams(location.search).get('surface');
+    if (param === 'pip') surface = 'pip';
     else if (window.top !== window) surface = 'pip';
+    else if (param === 'window') surface = 'window';
+    else if (param === 'popup') surface = 'popup';
+  } catch {
+    if (window.top !== window) surface = 'pip';
+  }
+  // Development harness hook: dev/preview.html mocks the toolbar popup or the
+  // detached window without the real manifest URL.
+  try {
+    if (window.__SONA_SURFACE === 'popup' || window.__SONA_SURFACE === 'window') {
+      surface = window.__SONA_SURFACE;
+    }
   } catch {}
   const IS_PIP = surface === 'pip';
-
+  const IS_POPUP = surface === 'popup';
+  const IS_WINDOW = surface === 'window';
   /* ---------------------------------------------------------------- */
   /* Icons                                                             */
   /* ---------------------------------------------------------------- */
@@ -58,10 +74,13 @@
     volumeHigh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5v5a1 1 0 0 0 1 1h2.6L12 19V5L7.6 8.5H5a1 1 0 0 0-1 1Z" fill="currentColor" stroke="none"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18.2 6.6a7.5 7.5 0 0 1 0 10.8"/></svg>`,
     volumeLow: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5v5a1 1 0 0 0 1 1h2.6L12 19V5L7.6 8.5H5a1 1 0 0 0-1 1Z" fill="currentColor" stroke="none"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/></svg>`,
     volumeOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5v5a1 1 0 0 0 1 1h2.6L12 19V5L7.6 8.5H5a1 1 0 0 0-1 1Z" fill="currentColor" stroke="none"/><path d="m16 9.5 5 5"/><path d="m21 9.5-5 5"/></svg>`,
-    gear: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/></svg>`,
+    gear: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
     close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></svg>`,
     chevron: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></svg>`,
-    pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.2 4h5.6l-.7 4.6 2.6 2.6v1.7H7.3v-1.7l2.6-2.6L9.2 4Z"/><path d="M12 12.9V20"/></svg>`,
+    minus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M5.5 12h13"/></svg>`,
+    pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`,
+    external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14.5V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 19V8.5A1.5 1.5 0 0 1 5.5 7H10"/></svg>`,
+    browser: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/><path d="M6.4 6.8h.01"/><path d="M9.4 6.8h.01"/></svg>`,
     note: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>`
   };
 
@@ -101,9 +120,9 @@
         <div class="brand" aria-hidden="true">${ICONS.logo}</div>
         <div class="sources" id="sources" role="group" aria-label="Media sources"></div>
         <div class="winctl">
-          <button class="icon-btn" type="button" data-act="mode" title="Collapse / change layout (1/2/3)" aria-label="Collapse or change layout">${ICONS.chevron}</button>
-          <button class="icon-btn float-btn" type="button" data-act="float" title="Float above other windows" aria-label="Float above other windows">${ICONS.pin}</button>
-          <button class="icon-btn" type="button" data-act="close" title="Close" aria-label="Close player">${ICONS.close}</button>
+          <button class="icon-btn surface-btn" type="button" data-act="surface" title="Open in a separate window" aria-label="Open in a separate window">${ICONS.external}</button>
+          <button class="icon-btn mode-btn" type="button" data-act="mode" title="Collapse to compact" aria-label="Collapse to compact">${ICONS.minus}</button>
+          <button class="icon-btn close-btn" type="button" data-act="close" title="Close" aria-label="Close player">${ICONS.close}</button>
         </div>
       </header>
       <main class="stage">
@@ -115,38 +134,41 @@
         <section class="info">
           <div class="meta">
             <h1 class="title" id="title">Nothing playing</h1>
-            <p class="artist" id="artist">Start playback in a supported source</p>
+            <p class="artist" id="artist">Start playback in a music tab</p>
             <div class="hint" id="hint" hidden>
               <span>Open a supported music site, then scan open tabs.</span>
               <button type="button" data-set="scan">Scan tabs</button>
             </div>
           </div>
-          <div class="progress">
-            <input class="range seek" id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek" />
-            <div class="times"><span id="elapsed">0:00</span><span id="duration">--:--</span></div>
-          </div>
-          <div class="transport">
-            <button class="icon-btn shuffle" type="button" data-act="shuffle" title="Shuffle" aria-label="Shuffle">${ICONS.shuffle}</button>
-            <button class="icon-btn prev" type="button" data-act="prev" title="Previous" aria-label="Previous">${ICONS.prev}</button>
-            <button class="play-btn" type="button" data-act="playpause" title="Play" aria-label="Play">${ICONS.play}</button>
-            <button class="icon-btn next" type="button" data-act="next" title="Next" aria-label="Next">${ICONS.next}</button>
-            <button class="icon-btn repeat" type="button" data-act="repeat" title="Repeat" aria-label="Repeat">${ICONS.repeat}</button>
-          </div>
-          <div class="volume-row">
-            <button class="icon-btn" type="button" id="mute" data-act="mute" title="Mute" aria-label="Mute">${ICONS.volumeHigh}</button>
-            <input class="range vol" id="vol" type="range" min="0" max="100" value="100" step="1" aria-label="Volume" />
-            <span class="spacer"></span>
-            <button class="icon-btn" type="button" data-act="float" title="Float above other windows" aria-label="Float above other windows">${ICONS.pin}</button>
-            <button class="icon-btn" type="button" data-act="settings" title="Settings" aria-label="Settings">${ICONS.gear}</button>
-          </div>
         </section>
       </main>
+      <div class="controls">
+        <div class="progress">
+          <input class="range seek" id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek" />
+          <div class="times"><span id="elapsed">0:00</span><span id="duration">--:--</span></div>
+        </div>
+        <div class="transport">
+          <button class="icon-btn shuffle" type="button" data-act="shuffle" title="Shuffle" aria-label="Shuffle">${ICONS.shuffle}</button>
+          <button class="icon-btn prev" type="button" data-act="prev" title="Previous" aria-label="Previous">${ICONS.prev}</button>
+          <button class="play-btn" type="button" data-act="playpause" title="Play" aria-label="Play">${ICONS.play}</button>
+          <button class="icon-btn next" type="button" data-act="next" title="Next" aria-label="Next">${ICONS.next}</button>
+          <button class="icon-btn repeat" type="button" data-act="repeat" title="Repeat" aria-label="Repeat">${ICONS.repeat}</button>
+        </div>
+        <div class="bottom-row">
+          <button class="icon-btn settings-btn" type="button" data-act="settings" title="Settings" aria-label="Settings">${ICONS.gear}</button>
+          <div class="volume">
+            <input class="range vol" id="vol" type="range" min="0" max="100" value="100" step="1" aria-label="Volume" />
+            <button class="icon-btn" type="button" id="mute" data-act="mute" title="Mute" aria-label="Mute">${ICONS.volumeHigh}</button>
+          </div>
+          <button class="icon-btn float-btn" type="button" data-act="float" title="Float above other windows" aria-label="Float above other windows">${ICONS.pin}</button>
+        </div>
+      </div>
       <div class="settings" id="settings" hidden role="dialog" aria-label="Settings">
         <div class="settings-head">
           <h2>Settings</h2>
           <button class="icon-btn" type="button" data-set="close" title="Close settings" aria-label="Close settings">${ICONS.close}</button>
         </div>
-        <div class="setting-group">
+        <div class="setting-group" id="layoutGroup">
           <span class="setting-label">Layout</span>
           <div class="segmented" role="group" aria-label="Layout">
             <button type="button" data-mode="full">Full</button>
@@ -196,6 +218,8 @@
     ambientArt: $('ambientArt'),
     title: $('title'),
     artist: $('artist'),
+    surface: document.querySelector('[data-act="surface"]'),
+    mode: document.querySelector('[data-act="mode"]'),
     hint: $('hint'),
     seek: $('seek'),
     elapsed: $('elapsed'),
@@ -341,10 +365,47 @@
   function applyMode(mode) {
     if (!MODES.includes(mode)) mode = 'full';
     prefs.mode = mode;
-    document.body.dataset.mode = mode;
+    // The toolbar popup is a fixed 620×540 panel; the compact capsule is a
+    // window layout only, so the popup always shows the full player.
+    document.body.dataset.mode = IS_POPUP ? 'full' : mode;
+    const compact = mode === 'compact';
+    if (els.mode) {
+      els.mode.innerHTML = compact ? ICONS.chevron : ICONS.minus;
+      const label = compact ? 'Expand to full player' : 'Collapse to compact';
+      els.mode.title = label;
+      els.mode.setAttribute('aria-label', label);
+    }
     for (const button of els.settings.querySelectorAll('[data-mode]')) {
       button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
     }
+    if (compact && settingsOpen) closeSettings();
+  }
+
+  function applySurface() {
+    document.body.dataset.surface = surface;
+    document.body.classList.toggle('is-popup', IS_POPUP);
+    document.body.classList.toggle('is-window', IS_WINDOW);
+    const layoutGroup = $('layoutGroup');
+    if (layoutGroup) layoutGroup.hidden = IS_POPUP;
+    const floatGroup = $('floatGroup');
+    if (floatGroup) floatGroup.hidden = IS_POPUP;
+    updateSurfaceButton();
+    applyMode(prefs.mode);
+  }
+
+  function surfaceTarget() {
+    if (IS_PIP || IS_WINDOW) return 'popup';
+    return 'window';
+  }
+
+  function updateSurfaceButton() {
+    const button = els.surface;
+    if (!button) return;
+    const target = surfaceTarget();
+    const label = target === 'window' ? 'Open in a separate window' : 'Return to the toolbar popup';
+    button.innerHTML = target === 'window' ? ICONS.external : ICONS.browser;
+    button.title = label;
+    button.setAttribute('aria-label', label);
   }
 
   function setMode(mode) {
@@ -382,6 +443,7 @@
       for (const key of ['paused', 'volume', 'muted', 'shuffle', 'repeat', 'position']) {
         if (optimistic[key] !== null) active[key] = optimistic[key];
       }
+      if (optimistic.position !== null) active.positionAt = Date.now();
       next = { ...next, active };
     } else if (now >= optimistic.until) {
       for (const key of ['paused', 'volume', 'muted', 'shuffle', 'repeat', 'position']) optimistic[key] = null;
@@ -398,6 +460,7 @@
 
     state = next;
     receivedAt = performance.now();
+    updateSurfaceButton();
     renderSources();
     renderTrack();
     renderControls();
@@ -473,44 +536,44 @@
 
   function renderTrack() {
     const active = state.active;
-    els.title.textContent = active ? active.title : 'Nothing playing';
-    els.artist.textContent = active
-      ? active.artist || active.album
-      : 'Start playback in a supported source';
+    const hasTrack = Boolean(active && active.title);
+    els.title.textContent = hasTrack ? active.title : 'Nothing playing';
+    els.artist.textContent = hasTrack ? active.artist || active.album || '' : 'Start playback in a music tab';
     els.hint.hidden = state.groups.length > 0;
-    els.seek.disabled = !active || !active.canSeek;
-    document.body.classList.toggle('has-track', Boolean(active));
-    setArtwork(active ? active.artwork : '');
+    els.seek.disabled = !hasTrack || !active.canSeek;
+    document.body.classList.toggle('has-track', hasTrack);
+    setArtwork(hasTrack ? active.artwork : '');
   }
 
   function renderControls() {
     const active = state.active;
-    const playing = Boolean(active && !active.paused);
+    const hasTrack = Boolean(active && active.title);
+    const playing = Boolean(hasTrack && !active.paused);
 
     els.play.innerHTML = playing ? ICONS.pause : ICONS.play;
-    els.play.disabled = !active;
+    els.play.disabled = !hasTrack;
     els.play.title = playing ? 'Pause' : 'Play';
     els.play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
 
-    els.prev.disabled = !active || !active.canPrev;
-    els.next.disabled = !active || !active.canNext;
-    els.shuffle.disabled = !active || !active.canShuffle;
-    els.repeat.disabled = !active || !active.canRepeat;
-    els.shuffle.classList.toggle('is-on', Boolean(active && active.shuffle));
-    els.repeat.classList.toggle('is-on', Boolean(active && active.repeat));
+    els.prev.disabled = !hasTrack || !active.canPrev;
+    els.next.disabled = !hasTrack || !active.canNext;
+    els.shuffle.disabled = !hasTrack || !active.canShuffle;
+    els.repeat.disabled = !hasTrack || !active.canRepeat;
+    els.shuffle.classList.toggle('is-on', Boolean(hasTrack && active.shuffle));
+    els.repeat.classList.toggle('is-on', Boolean(hasTrack && active.repeat));
 
-    const volume = active ? (active.muted ? 0 : active.volume) : 0;
+    const volume = hasTrack ? (active.muted ? 0 : active.volume) : 0;
     if (!volumeDragging) {
       els.vol.value = String(Math.round(volume * 100));
       setFill(els.vol, volume * 100);
     }
-    els.vol.disabled = !active;
-    els.mute.disabled = !active;
-    els.mute.innerHTML = active && active.muted ? ICONS.volumeOff : volume < 0.5 ? ICONS.volumeLow : ICONS.volumeHigh;
-    els.mute.title = active && active.muted ? 'Unmute' : 'Mute';
+    els.vol.disabled = !hasTrack;
+    els.mute.disabled = !hasTrack;
+    els.mute.innerHTML = hasTrack && active.muted ? ICONS.volumeOff : volume < 0.5 ? ICONS.volumeLow : ICONS.volumeHigh;
+    els.mute.title = hasTrack && active.muted ? 'Unmute' : 'Mute';
     els.mute.setAttribute('aria-label', els.mute.title);
 
-    document.body.classList.toggle('no-active', !active);
+    document.body.classList.toggle('no-active', !hasTrack);
   }
 
   /* ---------------------------------------------------------------- */
@@ -520,7 +583,11 @@
   function currentPosition() {
     const active = state.active;
     if (!active) return 0;
-    const elapsed = active.paused ? 0 : Math.max(0, (performance.now() - receivedAt) / 1000);
+    const since =
+      Number.isFinite(active.positionAt) && active.positionAt > 0
+        ? Math.max(0, (Date.now() - active.positionAt) / 1000)
+        : Math.max(0, (performance.now() - receivedAt) / 1000);
+    const elapsed = active.paused ? 0 : since;
     const position = active.position + elapsed;
     return active.duration > 0 ? Math.min(active.duration, position) : position;
   }
@@ -843,6 +910,10 @@
   }
 
   function renderSettings() {
+    const layoutGroup = $('layoutGroup');
+    if (layoutGroup) layoutGroup.hidden = IS_POPUP;
+    const floatGroup = $('floatGroup');
+    if (floatGroup) floatGroup.hidden = IS_POPUP;
     for (const button of els.settings.querySelectorAll('[data-mode]')) {
       button.setAttribute('aria-pressed', String(button.dataset.mode === prefs.mode));
     }
@@ -858,7 +929,7 @@
         'Document Picture-in-Picture is not available in this browser. Update Chrome to 116 or newer. This window is a normal window and will not stay above other applications.';
       els.floatNow.hidden = true;
     } else if (pipWin) {
-      els.floatStatus.textContent = 'Floating above other windows. The dock window stays hidden underneath.';
+      els.floatStatus.textContent = 'Floating above other windows. The player window stays hidden underneath.';
       els.floatNow.hidden = false;
       els.floatNow.textContent = 'Focus floating window';
       els.floatNow.disabled = false;
@@ -1024,6 +1095,9 @@
       }
       case 'mode':
         cycleMode();
+        break;
+      case 'surface':
+        post('ui:surface', { surface: surfaceTarget() });
         break;
       case 'float':
         openFloat();
@@ -1209,17 +1283,31 @@
       closeFloat();
       return;
     }
+    if (message.type === 'surface-opened') {
+      if (message.ok && IS_POPUP && message.surface === 'window') {
+        // The action popup cannot stay open next to the window; close this
+        // transient view once the window is ready.
+        setTimeout(() => {
+          try {
+            window.close();
+          } catch {}
+        }, 40);
+      } else if (!message.ok) {
+        showToast('Could not open the player window.');
+      }
+      return;
+    }
     if (message.type === 'toast' && message.message) {
       showToast(message.message);
     }
   }
 
   /* ---------------------------------------------------------------- */
-  /* Document PiP (dock only)                                          */
+  /* Document PiP (detached window only)                               */
   /* ---------------------------------------------------------------- */
 
   async function openFloat() {
-    if (IS_PIP) return;
+    if (IS_PIP || IS_POPUP) return;
     if (pipWin && !pipWin.closed) {
       try {
         pipWin.focus();
@@ -1263,6 +1351,7 @@
   function attachPip(pip) {
     pipWin = pip;
     const doc = pip.document;
+    doc.title = 'Sona';
     doc.documentElement.style.cssText = 'height:100%;background:#0b0714';
     doc.body.style.cssText = 'margin:0;height:100%;overflow:hidden;background:#0b0714';
 
@@ -1323,6 +1412,22 @@
     if (settingsOpen) renderSettings();
   }
 
+  function fitPipWindow() {
+    if (!IS_PIP) return;
+    const content = MODE_CONTENT[prefs.mode] || MODE_CONTENT.full;
+    const win = window.top;
+    const chromeW = Math.max(0, win.outerWidth - win.innerWidth);
+    const chromeH = Math.max(0, win.outerHeight - win.innerHeight);
+    const width = content.width + chromeW;
+    const height = content.height + chromeH;
+    if (Math.abs(win.outerWidth - width) <= 6 && Math.abs(win.outerHeight - height) <= 6) return;
+    // Brave opens the PiP at the opener's size; the first click provides the
+    // activation resizeTo() needs inside the floating window.
+    try {
+      win.resizeTo(width, height);
+    } catch {}
+  }
+
   function requestPipResize(mode) {
     if (!IS_PIP) return;
     const content = MODE_CONTENT[mode];
@@ -1373,6 +1478,13 @@
       }, 250);
       return;
     }
+    if (IS_POPUP) {
+      // The action popup belongs to the browser; close only its own view.
+      try {
+        window.close();
+      } catch {}
+      return;
+    }
     if (!post('ui:close-dock')) {
       // Only the player page's own window/tab can be closed here; the worker is
       // unreachable, and window.close() cannot affect any other browsing context.
@@ -1410,15 +1522,27 @@
 
   async function start() {
     document.body.classList.toggle('is-pip', IS_PIP);
+    document.body.dataset.surface = surface;
     bindEvents();
     await loadPrefs();
-    applyMode(prefs.mode);
+    applySurface();
     applyBackgroundMode();
     renderSources();
     renderTrack();
     renderControls();
     renderPipState();
     connect();
+
+    // Brave ignores the width/height passed to requestWindow and may open the
+    // PiP at the opener's size. The first click inside the floating window
+    // carries activation, so snap it to the fixed layout size once.
+    if (IS_PIP) {
+      const fitOnce = () => {
+        fitPipWindow();
+        window.removeEventListener('pointerdown', fitOnce, true);
+      };
+      window.addEventListener('pointerdown', fitOnce, true);
+    }
 
     setInterval(updateProgressFrame, 250);
     setInterval(() => {

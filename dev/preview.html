@@ -380,6 +380,13 @@
               }
             }
           },
+          windows: {
+            // The harness renders the fixed-size popup surface; pass
+            // ?surface=tab to preview the full-page browser tab layout.
+            async getCurrent() {
+              return { id: 1, type: new URLSearchParams(location.search).get('surface') === 'tab' ? 'normal' : 'popup' };
+            }
+          },
           commands: {
             async getAll() {
               return [
@@ -396,6 +403,11 @@
         } catch {
           window.chrome = mock;
         }
+
+        // The harness previews the detached window by default; ?surface=popup
+        // renders the fixed toolbar popup panel.
+        window.__SONA_SURFACE =
+          new URLSearchParams(location.search).get('surface') === 'popup' ? 'popup' : 'window';
 
         // Let the preview show the float affordance; the mock window rejects
         // the request exactly like a missing user gesture would.

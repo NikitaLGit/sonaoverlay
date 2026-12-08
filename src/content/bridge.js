@@ -34,6 +34,7 @@
   ];
 
   const registry = new Map(); // HTMLMediaElement -> last activity timestamp
+  let primary = null; // the element that most recently started playing
   let lastPayload = '';
   let lastSentAt = 0;
   let sendTimer = 0;
@@ -61,7 +62,11 @@
   }
 
   function onMediaEvent(event) {
-    touch(event.currentTarget);
+    const el = event.currentTarget;
+    touch(el);
+    if ((event.type === 'play' || event.type === 'playing') && !el.paused) primary = el;
+    if (event.type === 'ended' && primary === el) primary = null;
+    if (event.type === 'emptied' && primary === el) primary = null;
   }
 
   function collect(doc, depth) {
@@ -93,8 +98,7 @@
   function best() {
     collect(document, 0);
     const now = Date.now();
-    let bestEl = null;
-    let bestScore = -Infinity;
+    const scored = [];
     for (const [el, seen] of registry) {
       if (!el.isConnected && !el.currentSrc && !el.src && el.paused) {
         if (el.readyState === 0 || now - seen > 120000) {
@@ -103,30 +107,41 @@
         }
       }
       let score = 0;
-      if (!el.paused) score += 1000;
+      if (!el.paused) {
+        const duration = Number.isFinite(el.duration) ? Math.min(el.duration, 3600) : 0;
+        // Prefer the longer of two playing elements: UI sounds, ads and
+        // previews must not steal the track's state.
+        score += 1000 + duration * 0.5;
+      }
       if (el.currentSrc || el.src) score += 30;
       if (Number.isFinite(el.duration) && el.duration > 0) score += 20;
       if (el.readyState >= 2) score += 10;
       if (el.isConnected) score += 4;
       score += Math.max(0, 120 - (now - seen) / 1000);
-      if (score > bestScore) {
-        bestScore = score;
-        bestEl = el;
-      }
+      scored.push({ el, score });
     }
-    return bestEl;
+    if (!scored.length) return null;
+    scored.sort((a, b) => b.score - a.score);
+    // Hysteresis: keep the element that is already playing unless another one
+    // is clearly better, so metadata events cannot flip the reported track.
+    if (primary && registry.has(primary) && !primary.ended) {
+      const current = scored.find((entry) => entry.el === primary);
+      if (current && current.score >= scored[0].score - 150) return primary;
+    }
+    return scored[0].el;
   }
 
   function mediaState() {
     const el = best();
     if (!el) {
-      return { hasMedia: false, paused: true, position: 0, duration: 0, volume: 1, muted: false };
+      return { hasMedia: false, paused: true, position: 0, duration: 0, positionAt: 0, volume: 1, muted: false };
     }
     return {
       hasMedia: true,
       paused: Boolean(el.paused),
       position: Number.isFinite(el.currentTime) ? Math.max(0, el.currentTime) : 0,
       duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0,
+      positionAt: Date.now(),
       volume: Number.isFinite(el.volume) ? el.volume : 1,
       muted: Boolean(el.muted)
     };

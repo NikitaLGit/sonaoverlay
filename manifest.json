@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Sona — Floating Music Player",
-  "version": "1.0.1",
-  "description": "An always-on-top music player for Yandex Music, Spotify, YouTube Music, SoundCloud, Apple Music and Deezer. Two fixed-size layouts, dynamic artwork colors, keyboard control.",
+  "version": "1.2.1",
+  "description": "A player for Yandex Music, Spotify, YouTube Music, SoundCloud, Apple Music and Deezer. Opens as a toolbar popup, pops out into a window, or floats above other windows.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "tabs", "scripting", "windows"],
   "host_permissions": [
@@ -44,6 +44,7 @@
   },
   "action": {
     "default_title": "Sona — open player",
+    "default_popup": "src/pages/player.html?surface=popup",
     "default_icon": {
       "16": "src/icons/icon16.png",
       "32": "src/icons/icon32.png",
@@ -60,7 +61,7 @@
   "commands": {
     "toggle-player": {
       "suggested_key": { "default": "Alt+Shift+P" },
-      "description": "Open or restore the floating player"
+      "description": "Open or restore the player"
     },
     "toggle-playback": {
       "suggested_key": { "default": "Alt+Shift+Space" },

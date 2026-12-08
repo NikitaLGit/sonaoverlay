@@ -23,11 +23,15 @@ const BOUNDS_KEY = 'sona.bounds';
 
 const PLAYER_URL = chrome.runtime.getURL('src/pages/player.html');
 
+function playerUrl(surface) {
+  return `${PLAYER_URL}?surface=${surface}`;
+}
+
 // Fixed dock window sizes. The same numbers are the content sizes the player
 // requests for Document PiP (Chrome adds its own title bar to that window).
 const DEFAULT_SIZES = {
-  full: { width: 620, height: 420 },
-  compact: { width: 560, height: 176 }
+  full: { width: 620, height: 540 },
+  compact: { width: 560, height: 150 }
 };
 
 const SITES = [
@@ -46,8 +50,9 @@ let lock = null; // { key, until } — freeze auto-switching while the user inte
 let appWindowId = null;
 let appMode = 'full';
 let appPipOpen = false;
-let dockPort = null;
-let dockTabId = null;
+let mainPort = null; // port of the detached player window
+let mainTabId = null; // tab hosting the detached player window
+let switching = false; // set while the player changes surface
 
 const uiPorts = new Set();
 let saveTimer = 0;
@@ -110,12 +115,13 @@ function normalizeState(raw, tab) {
     tabId: tab.id,
     site,
     url: str(raw.url || tab.url, 2048),
-    title: str(raw.title) || 'Unknown track',
+    title: str(raw.title),
     artist: str(raw.artist),
     album: str(raw.album),
     artwork: str(raw.artwork, 2048),
     duration,
     position: duration ? clamp(num(raw.position), 0, duration) : Math.max(0, num(raw.position)),
+    positionAt: num(raw.positionAt) || 0,
     paused: Boolean(raw.paused),
     volume: clamp(num(raw.volume, 1), 0, 1),
     muted: Boolean(raw.muted),
@@ -136,6 +142,10 @@ function handleSourceState(message, sender) {
   if (!sender.tab || typeof sender.tab.id !== 'number') return;
   const state = normalizeState(message.state || {}, sender.tab);
   if (!state) return;
+  // chrome.tabs reports whether the tab is currently producing sound. Prefer
+  // audible tabs when several sources claim to be playing, so a muted or silent
+  // background player cannot steal the dock.
+  state.audible = Boolean(sender.tab.audible);
 
   const prev = sources.get(state.key);
   state.lastActiveAt = prev ? prev.lastActiveAt || 0 : Date.now();
@@ -181,7 +191,9 @@ function activeSource() {
 
   const all = [...sources.values()];
   const playing = all.filter((s) => !s.paused);
-  const pool = playing.length ? playing : all;
+  const audible = playing.filter((s) => s.audible);
+  const pool = audible.length ? audible : playing.length ? playing : all.filter((s) => s.title);
+  if (!pool.length) return null;
   return pool.reduce((best, s) => ((s.lastActiveAt || 0) > (best.lastActiveAt || 0) ? s : best));
 }
 
@@ -196,6 +208,7 @@ function publicSource(s) {
     artwork: s.artwork,
     duration: s.duration,
     position: s.position,
+    positionAt: s.positionAt || 0,
     paused: s.paused,
     volume: s.volume,
     muted: s.muted,
@@ -265,11 +278,11 @@ function broadcast() {
       uiPorts.delete(port);
     }
   }
-  if (dockPort) {
+  if (mainPort) {
     try {
-      dockPort.postMessage(payload);
+      mainPort.postMessage(payload);
     } catch {
-      dockPort = null;
+      mainPort = null;
     }
   }
 }
@@ -384,38 +397,36 @@ async function isPlayerTab(tabId) {
 }
 
 /**
- * Finds the dock page's tab. Window-handling APIs are only ever applied to a
- * window known to be the dedicated popup we created; a player page opened in a
- * regular tab must never drag the user's browser window into Sona's lifecycle
- * (minimize, resize, close).
+ * Finds the detached player window (the dedicated popup created by Sona).
+ * The toolbar popup is a transient browser view, not a window, so it is never
+ * returned here and never subjected to window operations.
  */
-async function findDockTab() {
-  if (dockTabId != null) {
+async function findPlayerWindow() {
+  if (mainTabId != null) {
     try {
-      const tab = await chrome.tabs.get(dockTabId);
+      const tab = await chrome.tabs.get(mainTabId);
       if (tab && isPlayerUrl(tab.url)) {
         let popup = false;
         try {
           popup = (await chrome.windows.get(tab.windowId)).type === 'popup';
         } catch {}
-        if (popup) appWindowId = tab.windowId;
-        else appWindowId = null;
-        return { tabId: tab.id, windowId: tab.windowId, popup };
+        if (popup) {
+          appWindowId = tab.windowId;
+          return { tabId: tab.id, windowId: tab.windowId, popup: true };
+        }
       }
     } catch {}
-    dockTabId = null;
+    mainTabId = null;
   }
   try {
     const wins = await chrome.windows.getAll({ populate: true });
     for (const win of wins) {
-      const tabs = win.tabs || [];
-      const tab = tabs.find((t) => isPlayerUrl(t.url));
+      if (win.type !== 'popup') continue;
+      const tab = (win.tabs || []).find((t) => isPlayerUrl(t.url));
       if (!tab) continue;
-      dockTabId = tab.id;
-      const popup = win.type === 'popup';
-      if (popup) appWindowId = win.id;
-      else appWindowId = null;
-      return { tabId: tab.id, windowId: win.id, popup };
+      mainTabId = tab.id;
+      appWindowId = win.id;
+      return { tabId: tab.id, windowId: win.id, popup: true };
     }
   } catch {
     // Ignore; a new window will be created.
@@ -423,49 +434,83 @@ async function findDockTab() {
   return null;
 }
 
-async function ensureDockWindow() {
-  const info = await findDockTab();
-  return info && info.popup ? info.windowId : null;
-}
-
-function postToDock(payload) {
-  if (!dockPort) return false;
+function postToMain(payload) {
+  if (!mainPort) return false;
   try {
-    dockPort.postMessage(payload);
+    mainPort.postMessage(payload);
     return true;
   } catch {
-    dockPort = null;
+    mainPort = null;
     return false;
   }
 }
 
-async function openPlayer() {
-  await ready;
+async function focusPlayer(info) {
+  if (!info) info = await findPlayerWindow();
+  if (!info) return;
+  try {
+    await chrome.windows.update(info.windowId, { state: 'normal', focused: true });
+  } catch {}
+}
 
-  // The dock page knows whether a PiP window is open; let it decide between
-  // focusing the PiP window and restoring itself.
-  if (postToDock({ type: 'focus' })) return;
-
-  const existing = await findDockTab();
-  if (existing) {
+/** The toolbar popup is anchored to the active browser window's toolbar. */
+async function focusBrowserWindow() {
+  let win = null;
+  try {
+    win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+  } catch {}
+  if (!win) {
     try {
-      if (existing.popup) {
-        await chrome.windows.update(existing.windowId, { state: 'normal', focused: true });
-      } else {
-        await chrome.tabs.update(existing.tabId, { active: true });
-        await chrome.windows.update(existing.windowId, { focused: true });
-      }
-      postToDock({ type: 'focus' });
-      return;
-    } catch {
-      appWindowId = null;
-    }
+      const wins = await chrome.windows.getAll();
+      win = wins.find((w) => w.type === 'normal') || null;
+    } catch {}
   }
+  if (!win) return null;
+  try {
+    const patch = { focused: true };
+    if (win.state === 'minimized') patch.state = 'normal';
+    await chrome.windows.update(win.id, patch);
+  } catch {}
+  return win.id;
+}
 
+/** The toolbar popup is opened by the browser itself or through this API. */
+async function openActionPopup() {
+  const action = chrome.action;
+  if (!action || typeof action.openPopup !== 'function') return false;
+  try {
+    await action.openPopup();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isActionPopupOpen() {
+  try {
+    if (!chrome.runtime.getContexts) return false;
+    const contexts = await chrome.runtime.getContexts({ contextTypes: ['POPUP'] });
+    return contexts.some((context) => typeof context.documentUrl === 'string' && context.documentUrl.includes('player.html'));
+  } catch {
+    return false;
+  }
+}
+
+async function showWindowSurface() {
+  await ready;
+  const existing = await findPlayerWindow();
+  if (existing) {
+    await focusPlayer(existing);
+    return existing;
+  }
+  return openWindowSurface();
+}
+
+async function openWindowSurface() {
   const bounds = await getModeAndBounds();
   try {
     const win = await chrome.windows.create({
-      url: PLAYER_URL,
+      url: playerUrl('window'),
       type: 'popup',
       width: bounds.width,
       height: bounds.height,
@@ -473,28 +518,43 @@ async function openPlayer() {
       top: bounds.top,
       focused: true
     });
+    mainTabId = win.tabs && win.tabs[0] ? win.tabs[0].id : null;
     appWindowId = win.id;
     // Linux window managers may ignore width/height on creation and inherit
-    // the last window size; enforce the fixed dock size immediately.
+    // the last window size; enforce the fixed window size immediately.
     try {
       await chrome.windows.update(win.id, { width: bounds.width, height: bounds.height });
     } catch {}
-  } catch {
-    // Popup creation can fail on locked-down profiles; a tab is a graceful
-    // fallback (PiP still works from it, it just will not be restored as a
-    // small window next time).
-    await chrome.tabs.create({ url: PLAYER_URL });
+    return win;
+  } catch {}
+  return null;
+}
+
+async function openPlayer() {
+  await ready;
+  if (await isActionPopupOpen()) return;
+  if (await openActionPopup()) return;
+  const existing = await findPlayerWindow();
+  if (existing) {
+    await focusPlayer(existing);
+    postToMain({ type: 'focus' });
+    return;
   }
+  await openWindowSurface();
 }
 
 async function closeDock(port) {
+  // Only the detached window may be closed from a UI message. The toolbar
+  // popup is closed by the browser itself (window.close), and a PiP iframe
+  // must never take the window down by accident.
+  if (port && port.__sonaSurface && port.__sonaSurface !== 'window') return;
   // Close exactly one tab: the player page that asked. `chrome.windows.remove`
   // is deliberately not used anywhere, so no code path can close a browser
   // window (or its unrelated tabs) by accident.
   let tabId = port && port.sender && port.sender.tab ? port.sender.tab.id : null;
   if (!Number.isInteger(tabId) || !(await isPlayerTab(tabId))) tabId = null;
   if (tabId == null) {
-    const info = await findDockTab();
+    const info = await findPlayerWindow();
     if (info) tabId = info.tabId;
   }
   if (tabId == null) return;
@@ -502,32 +562,29 @@ async function closeDock(port) {
   // A PiP window cannot outlive its opener document. Close it first so the tab
   // removal never tears down a live floating window.
   if (appPipOpen) {
-    postToDock({ type: 'close-pip' });
+    postToMain({ type: 'close-pip' });
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   try {
     await chrome.tabs.remove(tabId);
   } catch {}
+  mainTabId = null;
+  appWindowId = null;
 }
 
-async function restoreDock() {
-  const info = await findDockTab();
+async function restorePlayer() {
+  const info = await findPlayerWindow();
   if (!info) return;
   try {
-    if (info.popup) {
-      await chrome.windows.update(info.windowId, { state: 'normal', focused: true });
-    } else {
-      await chrome.tabs.update(info.tabId, { active: true });
-      await chrome.windows.update(info.windowId, { focused: true });
-    }
+    await chrome.windows.update(info.windowId, { state: 'normal', focused: true });
   } catch {}
 }
 
 async function minimizeDock() {
-  const winId = await ensureDockWindow();
-  if (winId == null) return; // never minimize a regular browser window
+  const info = await findPlayerWindow();
+  if (!info || !info.popup) return; // never minimize a regular browser window
   try {
-    await chrome.windows.update(winId, { state: 'minimized' });
+    await chrome.windows.update(info.windowId, { state: 'minimized' });
   } catch {}
 }
 
@@ -535,33 +592,94 @@ async function resizeDock(mode) {
   if (appPipOpen) return;
   const size = DEFAULT_SIZES[mode];
   if (!size) return;
-  const winId = await ensureDockWindow();
-  if (winId == null) return; // never resize a regular browser window
+  const info = await findPlayerWindow();
+  if (!info || !info.popup) return;
   try {
-    const current = await chrome.windows.get(winId);
+    const current = await chrome.windows.get(info.windowId);
     const patch = { width: size.width, height: size.height };
     if (current.state === 'minimized') patch.state = 'normal';
-    await chrome.windows.update(winId, patch);
+    await chrome.windows.update(info.windowId, patch);
   } catch {}
 }
 
 async function handlePipClosed() {
   appPipOpen = false;
-  const info = await findDockTab();
-  if (!info || !info.popup) return; // never close a user's window or tab
+  if (switching) return;
+  const info = await findPlayerWindow();
+  if (!info || !info.popup) return; // never close a user's tab
   try {
     const win = await chrome.windows.get(info.windowId);
     if (win.state === 'minimized') {
-      // PiP was the only visible surface; closing it ends the session. Removing
-      // the popup's only tab closes that window and nothing else.
+      // PiP was the only visible surface; closing it ends the window session.
+      // Removing the popup's only tab closes that window and nothing else.
       try {
         await chrome.tabs.remove(info.tabId);
       } catch {}
+      mainTabId = null;
       appWindowId = null;
     }
   } catch {
     appWindowId = null;
   }
+}
+
+/**
+ * Shows the detached window from the toolbar popup, or returns from the
+ * detached window / PiP to the toolbar popup anchored to the extension icon.
+ */
+async function switchSurface(target, port) {
+  if (target === 'window') {
+    const win = await showWindowSurface();
+    // The toolbar popup is a transient browser view; it closes itself once the
+    // window is ready so the two surfaces never stay open at the same time.
+    if (port && port.__sonaSurface === 'popup') {
+      try {
+        port.postMessage({ type: 'surface-opened', surface: 'window', ok: Boolean(win) });
+      } catch {}
+    }
+    return;
+  }
+  if (target !== 'popup') return;
+  await ready;
+
+  const fromPip = Boolean(port && port.__sonaSurface === 'pip');
+  const info = await findPlayerWindow();
+
+  switching = true;
+  try {
+    // Document PiP blocks opening the action popup while it owns the active
+    // window, so collapse it first. The switching flag keeps the PiP close
+    // handler from ending the detached window session.
+    if (appPipOpen) {
+      postToMain({ type: 'close-pip' });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      appPipOpen = false;
+    }
+
+    // The toolbar popup can only anchor to a browser window with a toolbar.
+    await focusBrowserWindow();
+    const opened = (await isActionPopupOpen()) || (await openActionPopup());
+    if (!opened) {
+      // The popup cannot be reopened programmatically in this browser. Keep a
+      // usable surface instead of closing everything.
+      if (fromPip || (info && info.popup)) await restorePlayer();
+      postToMain({ type: 'toast', message: 'Click the Sona toolbar icon to reopen the popup.' });
+      return;
+    }
+
+    if (info) {
+      // The popup is already anchored under the toolbar icon; the detached
+      // window (and with it the PiP opener) can now go away.
+      try {
+        await chrome.tabs.remove(info.tabId);
+      } catch {}
+      mainTabId = null;
+      appWindowId = null;
+    }
+  } finally {
+    switching = false;
+  }
+  broadcast();
 }
 
 /* ------------------------------------------------------------------ */
@@ -602,11 +720,12 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'sona-ui') return;
 
   uiPorts.add(port);
+  port.__sonaSurface = '';
   port.onDisconnect.addListener(() => {
     uiPorts.delete(port);
-    if (port === dockPort) {
-      dockPort = null;
-      appPipOpen = false;
+    if (port === mainPort) {
+      mainPort = null;
+      if (!switching) appPipOpen = false;
     }
   });
 
@@ -625,12 +744,17 @@ chrome.runtime.onConnect.addListener((port) => {
 function handleUiMessage(message, port) {
   switch (message.t) {
     case 'ui:init': {
-      if (message.surface === 'dock') {
-        dockPort = port;
+      const raw = message.surface === 'dock' ? 'window' : message.surface;
+      if (raw === 'window') {
+        mainPort = port;
+        port.__sonaSurface = 'window';
         const tab = port && port.sender && port.sender.tab;
-        if (tab && typeof tab.id === 'number') dockTabId = tab.id;
+        if (tab && typeof tab.id === 'number') mainTabId = tab.id;
         appPipOpen = Boolean(message.pip);
         if (message.mode) appMode = message.mode;
+        broadcast();
+      } else {
+        port.__sonaSurface = raw || 'popup';
       }
       break;
     }
@@ -649,10 +773,14 @@ function handleUiMessage(message, port) {
       break;
     }
     case 'ui:mode': {
-      if (message.surface === 'dock' && message.mode) {
+      if (message.mode) {
         appMode = message.mode;
         resizeDock(message.mode);
       }
+      break;
+    }
+    case 'ui:surface': {
+      switchSurface(message.surface, port);
       break;
     }
     case 'ui:pip': {
@@ -661,7 +789,7 @@ function handleUiMessage(message, port) {
       break;
     }
     case 'ui:restore': {
-      restoreDock();
+      restorePlayer();
       break;
     }
     case 'ui:minimize': {
@@ -674,7 +802,7 @@ function handleUiMessage(message, port) {
     }
     case 'ui:open-shortcuts': {
       chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }).catch(() => {
-        postToDock({ type: 'toast', message: 'Open chrome://extensions/shortcuts to edit shortcuts.' });
+        postToMain({ type: 'toast', message: 'Open chrome://extensions/shortcuts to edit shortcuts.' });
       });
       break;
     }
@@ -687,11 +815,10 @@ function handleUiMessage(message, port) {
   }
 }
 
-chrome.action.onClicked.addListener(() => {
-  injectOpenTabs();
-  openPlayer();
-});
-
+// With `default_popup`, the browser opens the anchored popup on a toolbar
+// click; `chrome.action.onClicked` deliberately has no listener. The keyboard
+// command opens the same popup through the Action API (Chrome 127+), with the
+// detached window as a fallback.
 chrome.commands.onCommand.addListener((command) => {
   if (command === 'toggle-player') {
     injectOpenTabs();

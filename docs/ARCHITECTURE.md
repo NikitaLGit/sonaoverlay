@@ -16,36 +16,45 @@ PiP) window. Everything else is designed around that fact:
 5. An extension popup is explicitly not a persistent player: it closes on focus
    loss and would take the PiP window with it.
 
-Decision: open a **dedicated dock extension page** from the toolbar icon. The
-dock is a normal extension window that remains the PiP opener. When the user
-clicks the pin, the dock requests Document PiP and hosts the real player page in
-an iframe inside it. The dock is minimized while the floating player is open.
-Because the iframe URL is `chrome-extension://…`, the floating player keeps full
-extension API access and its own unthrottled timers, and talks to the service
-worker directly.
+Decision: make the **toolbar popup the default surface** (`default_popup`), so a
+click on the extension icon opens the player anchored under the icon, like a
+normal extension panel. The popup is transient: it closes on focus loss and
+therefore cannot host Document PiP. A header button moves the same page into a
+**detached 620×540 window**, which is persistent and hosts Document PiP; the
+reverse button in that window reopens the anchored popup with
+`chrome.action.openPopup()` and closes the window. From PiP the same button
+collapses the floating window, closes the detached window and brings the popup
+back under the icon. Because the iframe URL is `chrome-extension://…`, the
+floating player keeps full extension API access and its own unthrottled timers,
+and talks to the service worker directly.
 
 ## Topology
 
 ```mermaid
 flowchart LR
   subgraph Browser
-    SW["Service worker<br/>source registry · smart source · windows"]
-    DOCK["Dock page (extension window)<br/>opener · full UI"]
+    SW["Service worker<br/>source registry · smart source · surfaces"]
+    POP["Toolbar popup (default)<br/>default_popup · 620×540 panel"]
+    WIN["Detached window<br/>same page · fixed size · persistent"]
     PIP["Document PiP window<br/>about:blank"]
     IF["Player iframe<br/>chrome-extension page"]
-    TAB["Music tab<br/>content script + MAIN bridge"]
+    SRC["Music tab<br/>content script + MAIN bridge"]
   end
-  ICON["Toolbar icon / commands"] --> SW
-  SW -->|create / focus / minimize| DOCK
-  DOCK -->|requestWindow + iframe| PIP
+  ICON["Toolbar icon / commands"] --> POP
+  ICON --> SW
+  SW -->|open / focus| WIN
+  POP -->|surface button| WIN
+  WIN -->|surface button| POP
+  WIN -->|requestWindow + iframe| PIP
   PIP --> IF
   IF <-->|port "sona-ui"| SW
-  DOCK <-->|port "sona-ui"| SW
-  TAB <-->|runtime messages| SW
-  SW -->|tabs.sendMessage cmd| TAB
+  POP <-->|port "sona-ui"| SW
+  WIN <-->|port "sona-ui"| SW
+  SRC <-->|runtime messages| SW
+  SW -->|tabs.sendMessage cmd| SRC
 ```
 
-Playback is never rerouted through the floating window. The music tab owns the
+Playback is never rerouted through the player surfaces. The music tab owns the
 audio; the service worker relays commands. Window focus is irrelevant.
 
 ## Components
@@ -58,12 +67,13 @@ audio; the service worker relays commands. Window focus is irrelevant.
 - Smart-source selection and per-source manual pin.
 - Command relay to the owning tab, with content-script re-injection and stale
   source cleanup.
-- Dock lifecycle: create, focus, restore, minimize, close, fixed sizes and a
-  position per layout.
+- Surface lifecycle: open/focus the toolbar popup (`chrome.action.openPopup`),
+  create/focus the detached window, switch between them, restore, minimize,
+  close, fixed sizes and a position per layout for the detached window.
 - Persistence in `chrome.storage.session` (sources/pin, survives worker
   restarts and dies with the browser session) and `chrome.storage.local`
-  (preferences, dock positions).
-- Toolbar action and three `chrome.commands` handlers.
+  (preferences, detached window positions).
+- `default_popup` and three `chrome.commands` handlers.
 
 ### Content scripts
 
@@ -85,17 +95,24 @@ audio; the service worker relays commands. Window focus is irrelevant.
 
 ### Player surface (`src/pages/player.*`)
 
-One page used in two roles, detected by `?surface=pip` (or being framed):
+One page used in three roles, selected by `?surface=` (the toolbar popup is the
+default because the manifest points `default_popup` at the page):
 
-- **dock**: full extension APIs, can request Document PiP, owns PiP lifecycle.
-- **PiP iframe**: same APIs, separate document and timers.
+- **popup**: the anchored 620×540 toolbar panel. Full extension APIs, always the
+  full layout; no window resize control and no pin (the popup cannot outlive
+  focus). The surface button opens the detached window.
+- **window**: a dedicated popup with fixed full/compact sizes; the surface button
+  reopens the toolbar popup and closes the window.
+- **PiP iframe** (`?surface=pip` or framed): same APIs, separate document and
+  timers; the surface button closes PiP, closes the detached window and brings
+  the popup back under the icon.
 
-Both connect to the worker with `chrome.runtime.connect({name:"sona-ui"})`,
+All connect to the worker with `chrome.runtime.connect({name:"sona-ui"})`,
 receive snapshots, and send commands. The UI includes:
 
-- two fixed layout modes driven by `body[data-mode]` (full and compact);
-- the compact layout (560×176 content) also absorbs Chrome-clamped PiP sizes
-  down to 420×213;
+- two fixed layout modes driven by `body[data-mode]` (full and compact); the
+  popup forces full and the compact layout (560×150 content) also absorbs
+  Chrome-clamped PiP sizes down to 420×213;
 - progress interpolation between snapshots, optimistic controls, and a 15 s
   guard against auto source switching during interaction;
 - artwork palette extraction (fetch → `createImageBitmap` → 40×40 OffscreenCanvas
@@ -108,7 +125,7 @@ receive snapshots, and send commands. The UI includes:
 ```mermaid
 sequenceDiagram
   participant U as User
-  participant D as Dock page
+  participant D as Detached window
   participant B as Service worker
   participant P as PiP window
   participant I as Player iframe
@@ -123,29 +140,42 @@ sequenceDiagram
   U->>I: play/pause, seek, source select
   I->>B: ui:command / ui:select
   B->>Music tab: tabs.sendMessage cmd
+  U->>I: return to popup
+  I->>B: ui:surface {surface:"popup"}
+  B->>D: close-pip
+  B->>B: focus browser window + action.openPopup()
+  B->>D: remove the detached window (popup stays)
   U->>I: close
   I->>P: postMessage {type:"close"}
   P->>D: message
   D->>P: window.close()
   P-->>D: pagehide
   D->>B: runtime pip:closed
-  B->>D: remove minimized popup (session ends)
+  B->>D: remove minimized window (session ends)
 ```
 
 Close semantics:
 
-- Closing the player closes exactly one tab — the verified `player.html` tab that
-  asked. No code path calls `chrome.windows.remove`, so a close can never take
-  the user's browser window (or its unrelated tabs) with it. A popup window
-  closes because its only tab is removed.
-- PiP opened from a dock **popup**: closing PiP closes the minimized popup too.
-  The PiP was the only visible surface.
-- PiP opened from the player running in a **normal tab** (popup creation failed),
-  or from a tab the user opened manually: closing PiP only closes PiP. Window
-  operations (minimize, resize, restore) are applied only to a popup window
-  verified to host the player page, never to a regular browser window.
-- Closing the dock (X) first asks the dock page to close its PiP window, then
-  removes the dock tab; a PiP window cannot outlive its opener.
+- Closing the detached window closes exactly one tab — the verified
+  `player.html?surface=window` tab that asked. No code path calls
+  `chrome.windows.remove`, so a close can never take the user's browser window
+  (or its unrelated tabs) with it. The window closes because its only tab is
+  removed.
+- The toolbar popup closes itself with `window.close()`; it is a transient
+  browser view with no tab. The worker never applies window operations to it.
+- PiP is opened from the **detached window**, never from the popup: an action
+  popup disappears on focus loss and would take PiP with it. Closing PiP via its
+  X closes the minimized detached window (the session ends, as before).
+- Switching popup → window creates/focuses the window and acknowledges the
+  requesting popup, which then closes itself. Switching window → popup closes
+  PiP first, focuses a normal browser window, calls `chrome.action.openPopup()`,
+  then removes the window. A `switching` flag keeps the PiP close handler from
+  ending the session mid-switch.
+- The PiP surface button is the same "return" path: close PiP, reopen the
+  anchored popup, drop the detached window.
+- If `chrome.action.openPopup()` is unavailable or rejected, the reverse button
+  keeps the detached window open (restoring it from PiP) and shows a toast to
+  click the toolbar icon.
 
 ## Message protocol
 
@@ -161,23 +191,25 @@ Player port (`sona-ui`):
 
 | Direction | Message | Purpose |
 | --- | --- | --- |
-| player → worker | `ui:init` | surface, mode, PiP state, dock tab |
+| player → worker | `ui:init` | surface (`popup`/`window`/`pip`), mode, PiP state |
 | player → worker | `ui:command` | playpause/next/prev/seek/volume/mute/shuffle/repeat |
 | player → worker | `ui:select` | pin a source (`null` = auto) |
-| player → worker | `ui:mode` | layout change (resizes dock) |
+| player → worker | `ui:mode` | layout change (resizes the detached window) |
+| player → worker | `ui:surface` | popup → window, or window/PiP → popup |
 | player → worker | `ui:pip` | floating window opened/closed |
-| player → worker | `ui:restore` | bring the dock back |
-| player → worker | `ui:minimize` | minimize the dock popup |
-| player → worker | `ui:close-dock` | close the dock tab/window |
+| player → worker | `ui:restore` | bring the detached window back |
+| player → worker | `ui:minimize` | minimize the detached window |
+| player → worker | `ui:close-dock` | close the detached window |
 | player → worker | `ui:open-shortcuts` | open `chrome://extensions/shortcuts` |
 | player → worker | `ui:inject` | scan open tabs and inject content scripts |
 | worker → player | `snapshot` | full registry, groups, active source |
-| worker → player | `focus` | action/command focus request |
+| worker → player | `focus` | focus request (toolbar/command) |
+| worker → player | `surface-opened` | popup may close itself after the window opens |
 | worker → player | `toast` | user-visible error |
 
 Worker → content script: `{ t: "cmd", action, value }`.
 
-PiP iframe → dock (`window.postMessage`): `{__sona:true,type:"close"}` and
+PiP iframe → player page (`window.postMessage`): `{__sona:true,type:"close"}` and
 `{__sona:true,type:"resize",width,height}`.
 
 ## Smart source
@@ -200,37 +232,40 @@ count and title. Selecting a group pins that tab's source.
 | Key | Store | Contents |
 | --- | --- | --- |
 | `sona.prefs` | local | `mode`, `dynamicBackground` |
-| `sona.bounds` | local | dock position per layout |
+| `sona.bounds` | local | detached window position per layout |
 | `sources`, `pinned` | session | live registry and pin, survive worker restarts |
 
-The dock position is captured from `chrome.windows.onBoundsChanged` while the
-window is normal. Sizes are fixed (full 620×420, compact 560×176 content) and
-are applied at creation and on every mode switch; saved sizes are ignored.
+The detached window position is captured from `chrome.windows.onBoundsChanged`
+while that window is normal. Sizes are fixed (full 620×540, compact 560×150
+content) and are applied at creation and on every mode switch; saved sizes are
+ignored. The toolbar popup is positioned by the browser under the extension icon
+and has no stored coordinates.
 
 `requestWindow({width,height})` receives the fixed content size for the active
 layout; Chrome may clamp it. PiP placement is Chrome's responsibility; there is
-no API to read or set x/y. Preferences and dock positions survive browser
-restarts; a PiP window cannot, so the toolbar icon reopens the player and the
-saved state is applied.
+no API to read or set x/y. Preferences and window positions survive browser
+restarts; a PiP window cannot, so the next toolbar click reopens the popup and
+the saved state is applied.
 
 ## Extension-only capability matrix
 
 | Requirement | Extension + Document PiP | Notes |
 | --- | --- | --- |
-| Opened from extension icon | Yes | opens/focuses the dock; PiP needs one explicit pin click |
+| Opened from extension icon | Yes | anchored toolbar popup opens instantly; PiP needs one explicit pin click in the detached window |
 | Visible across browser tabs | Yes | PiP is a separate top-level window |
 | Visible over other applications | Yes | always-on-top PiP |
-| Survives focus loss / outside click | Yes | no focus-based close path |
+| Survives focus loss / outside click | Yes | the popup dismisses (normal for a panel); PiP and the detached window do not |
 | Playback controls while unfocused | Yes | commands relayed by the worker; verified |
-| Two fixed layouts without closing | Yes | CSS layouts; dock resizes; PiP reflows |
+| Two fixed layouts without closing | Yes | CSS layouts; the detached window resizes; PiP reflows; the popup uses full |
+| Detach into a separate window | Yes | surface button; the reverse button reopens the anchored popup |
 | Drag to a screen position | Yes, by the user | Chrome owns the PiP frame; no web API |
-| Remember window position | Dock yes; PiP no | PiP x/y not exposed; Chrome may remember it |
-| Fixed window size | Yes at open/switch | Dock and PiP are resized to the mode size; manual OS resize is not persisted |
+| Remember window position | Detached window yes; PiP/popup no | PiP x/y not exposed; the popup is anchored by Chrome |
+| Fixed window size | Yes at open/switch | The detached window and PiP are resized to the mode size; manual OS resize is not persisted |
 | Close and reopen, keep preferences | Yes | local storage |
 | Arbitrary HTML/CSS/JS in the floating window | Yes | real extension page in an iframe |
 | PiP ↔ background communication | Yes | direct port from the iframe |
-| Runtime capability handling | Yes | dock fallback + Settings explanation |
-| One click from icon to always-on-top | No | Document PiP requires a user gesture |
+| Runtime capability handling | Yes | popup/window fallback + Settings explanation |
+| One click from icon to always-on-top | No | The popup opens in one click; Document PiP requires opening the window and clicking the pin |
 | Works outside Chromium | No | API availability is checked at runtime |
 
 ## What a desktop companion would add
@@ -293,14 +328,17 @@ the alternative path.
 
 ## Failure handling
 
-- No Document PiP: the dock is still a functional player; float controls are
-  hidden, and Settings states that this window will not stay above other apps.
+- No Document PiP: the toolbar popup and detached window are still functional
+  players; float controls are hidden, and Settings states that this window will
+  not stay above other apps.
 - `requestWindow` rejected (no activation / window limit): a toast instructs the
   user to click the pin directly; no partial window is left behind.
+- `chrome.action.openPopup()` rejected: the reverse button keeps the detached
+  window open and tells the user to click the toolbar icon.
 - Service worker restart: sources/pin are reloaded from session storage; player
-  ports reconnect and resend `ui:init`. The dock window and PiP references are
-  recovered from window/tab state where possible. A closed PiP report only closes
-  a tracked **popup** window, never a user tab.
+  ports reconnect and resend `ui:init`. The detached window and PiP references
+  are recovered from window state where possible. A closed PiP report only
+  closes the tracked **detached window**, never a user window.
 - Content script missing after an extension update: the worker re-injects the
   bridge and controller before retrying a command.
 - Stale source tab: `tabs.sendMessage` failure removes the source and the smart
@@ -318,14 +356,15 @@ script on a locally mapped `https://music.youtube.com` page:
 - source registry and metadata/state reporting from the MediaSession bridge;
 - play/pause, next via synthetic site shortcut, seek and volume reaching the
   media element from the player UI;
-- dock window creation, fixed per-layout sizes and saved positions, reopen
-  without duplicates, close via X;
+- toolbar `default_popup` opening at 620×540, pop-out to the fixed-size detached
+  window, and return to the anchored popup via `chrome.action.openPopup()`
+  (verified in Chromium 158/Windows); the transient popup closes itself once the
+  window is ready; reopen without duplicates, close via X;
 - Document PiP opened by a trusted click, iframe APIs working (source selection
   inside PiP updated the worker; play/pause inside PiP stopped the real media
-  element); PiP close from a popup ended the minimized session; PiP close from a
-  tab fallback left the tab alive; two fixed modes (content 620×420 and
-  560×176, PiP windows 630×464 and 570×220), with a manual edge resize restored
-  by the next mode switch;
+  element); PiP close from a popup ended the minimized session; two fixed modes
+  (content 620×540 and 560×150, PiP windows 630×584 and 570×194), with a manual
+  edge resize restored by the next mode switch;
 - toolbar-open focus path and `chrome://extensions/shortcuts` navigation.
 
 Residual risks:
@@ -336,8 +375,12 @@ Residual risks:
   users can rebind them in Chrome.
 - Headless Chrome clamped the PiP window to 420×229; real desktop Chrome may
   honor the requested size. The responsive layouts cover both.
+- Brave 158 ignores the `requestWindow` width/height and opens Document PiP at
+  the opener's size (1200×800). The player snaps to the fixed layout size on the
+  first click inside the floating window, using that click's activation.
 - Sites that play through Web Audio without reflecting volume on the media
   element may report an unchanged volume after a slider move.
-- Chrome's PiP "back to tab" affordance can restore the minimized dock while PiP
-  is open; both surfaces then work and stay in sync. Closing PiP from the dock is
-  explicit; the dock is not auto-hidden again to avoid fighting the user.
+- Chrome's PiP "back to tab" affordance can restore the minimized detached window
+  while PiP is open; both surfaces then work and stay in sync. Closing PiP from
+  the window is explicit; the window is not auto-hidden again to avoid fighting
+  the user.

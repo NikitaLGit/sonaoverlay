@@ -27,9 +27,11 @@
   /* ---------------------------------------------------------------- */
 
   // The 2026 Next.js player renders transport in a fixed bottom bar whose
-  // classes are CSS-module hashes; match the stable prefix. Card play buttons
-  // share aria-label="Playback", so always scope to the bar.
-  const YANDEX_BAR = '[class*="PlayerBarDesktopWithBackgroundProgressBar_playerBar"]';
+  // classes are CSS-module hashes; match the stable "PlayerBar" segment so both
+  // the classic desktop bar and the current "Vibe" bar are covered. Card play
+  // buttons share aria-label="Playback"/"Воспроизведение", so always scope to
+  // the bar. Labels are localized, so keep both English and Russian variants.
+  const YANDEX_BAR = '[class*="PlayerBar"]';
 
   const ADAPTERS = {
     yandex: {
@@ -41,30 +43,43 @@
       artwork: ['.player-controls__track-item .cover__image img', '.player-controls .cover__image img', '[data-test-id="track-cover"] img'],
       next: [
         `${YANDEX_BAR} button[aria-label="Next song"]`,
+        `${YANDEX_BAR} button[aria-label="Следующая песня"]`,
         '[data-test-id="next-button"]',
-        '.player-controls__btn_next',
-        'button[aria-label="Следующий трек"]',
-        'button[aria-label="Next track"]'
+        '.player-controls__btn_next'
       ],
       prev: [
         `${YANDEX_BAR} button[aria-label="Previous song"]`,
+        `${YANDEX_BAR} button[aria-label="Предыдущая песня"]`,
         '[data-test-id="prev-button"]',
-        '.player-controls__btn_prev',
-        'button[aria-label="Предыдущий трек"]',
-        'button[aria-label="Previous track"]'
+        '.player-controls__btn_prev'
       ],
       play: [
         `${YANDEX_BAR} button[aria-label="Playback"]`,
-        'button[aria-label="Воспроизведение"]',
-        '.player-controls__btn_play',
-        'button[aria-label="Пауза"]',
-        'button[aria-label="Pause"]'
+        `${YANDEX_BAR} button[aria-label="Воспроизведение"]`,
+        `${YANDEX_BAR} button[aria-label="Pause"]`,
+        `${YANDEX_BAR} button[aria-label="Пауза"]`,
+        '.player-controls__btn_play'
       ],
-      shuffle: [`${YANDEX_BAR} button[aria-label="Shuffle"]`, 'button[aria-label="Перемешивание"]', 'button[aria-label="Перемешать"]', 'button[aria-label="Shuffle"]'],
-      repeat: [`${YANDEX_BAR} button[aria-label="Repeat"]`, 'button[aria-label="Повтор"]', 'button[aria-label="Repeat"]'],
-      mute: [`${YANDEX_BAR} button[aria-label="Turn off sound"]`, `${YANDEX_BAR} button[aria-label="Turn on sound"]`],
-      seek: [`${YANDEX_BAR} input[type="range"][aria-label="Manage time code"]`],
-      volume: [`${YANDEX_BAR} input[type="range"][aria-label="Manage volume"]`],
+      shuffle: [
+        `${YANDEX_BAR} button[aria-label="Shuffle"]`,
+        `${YANDEX_BAR} button[aria-label="Перемешать"]`,
+        `${YANDEX_BAR} button[aria-label="Перемешивание"]`
+      ],
+      repeat: [`${YANDEX_BAR} button[aria-label="Repeat"]`, `${YANDEX_BAR} button[aria-label^="Повтор"]`],
+      mute: [
+        `${YANDEX_BAR} button[aria-label="Turn off sound"]`,
+        `${YANDEX_BAR} button[aria-label="Turn on sound"]`,
+        `${YANDEX_BAR} button[aria-label="Выключить звук"]`,
+        `${YANDEX_BAR} button[aria-label="Включить звук"]`
+      ],
+      seek: [
+        `${YANDEX_BAR} input[type="range"][aria-label="Manage time code"]`,
+        `${YANDEX_BAR} input[type="range"][aria-label="Управление таймкодом"]`
+      ],
+      volume: [
+        `${YANDEX_BAR} input[type="range"][aria-label="Manage volume"]`,
+        `${YANDEX_BAR} input[type="range"][aria-label="Управление громкостью"]`
+      ],
       keys: { next: { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true }, prev: { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true } }
     },
     spotify: {
@@ -74,8 +89,12 @@
       next: ['[data-testid="control-button-skip-forward"]'],
       prev: ['[data-testid="control-button-skip-back"]'],
       play: ['[data-testid="control-button-playpause"]'],
-      shuffle: ['[data-testid="control-button-shuffle"]'],
-      repeat: ['[data-testid="control-button-repeat"]'],
+      shuffle: [
+        '[data-testid="control-button-shuffle"]',
+        'button[aria-label="Shuffle"]',
+        'button[aria-label="Перемешивать"]'
+      ],
+      repeat: ['[data-testid="control-button-repeat"]', 'button[aria-label="Включить повтор"]'],
       keys: { next: { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true }, prev: { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true } }
     },
     youtube: {
@@ -112,25 +131,30 @@
       keys: { next: { key: 'ArrowRight', code: 'ArrowRight', shiftKey: true }, prev: { key: 'ArrowLeft', code: 'ArrowLeft', shiftKey: true } }
     },
     apple: {
-      title: ['.lcd-meta__primary', '.web-chrome-playback-lcd__song-name'],
-      artist: ['.lcd-meta__secondary', '.web-chrome-playback-lcd__artist-name'],
-      artwork: ['.web-chrome-playback-lcd__artwork img', '.lcd-meta__artwork img'],
-      next: ['.web-chrome-playback-controls__skip--next', 'button[aria-label="Next"]'],
-      prev: ['.web-chrome-playback-controls__skip--previous', 'button[aria-label="Previous"]'],
-      play: ['.web-chrome-playback-controls__play', 'button[aria-label="Play"]', 'button[aria-label="Pause"]'],
-      shuffle: ['.web-chrome-playback-controls__shuffle'],
-      repeat: ['.web-chrome-playback-controls__repeat'],
-      keys: { next: { key: 'ArrowRight', code: 'ArrowRight', metaKey: true, ctrlKey: true }, prev: { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true, ctrlKey: true } }
+      title: ['.lcd-meta__primary', '.web-chrome-playback-lcd__song-name', '[data-testid="player-lcd-metadata"] .marquee--primary'],
+      artist: ['.lcd-meta__secondary', '.web-chrome-playback-lcd__artist-name', '[data-testid="player-lcd-metadata"] .marquee--secondary'],
+      artwork: [],
+      next: ['.skip.next button.skip__button', '.web-chrome-playback-controls__skip--next'],
+      prev: ['.skip.previous button.skip__button', '.web-chrome-playback-controls__skip--previous'],
+      play: ['.playback-play__play', '.playback-play__pause', '.web-chrome-playback-controls__play'],
+      shuffle: [],
+      repeat: []
     },
     deezer: {
       title: ['.track-info__title'],
       artist: ['.track-info__artist'],
       artwork: ['.track-info .cover img', '.player-controls .cover img'],
-      next: ['.player-controls__btn-next', 'button[aria-label="Next"]'],
-      prev: ['.player-controls__btn-prev', 'button[aria-label="Previous"]'],
-      play: ['.player-controls__btn-play', 'button[aria-label="Play"]', 'button[aria-label="Pause"]'],
-      shuffle: ['.player-controls__btn-shuffle'],
-      repeat: ['.player-controls__btn-repeat'],
+      next: ['[data-testid="next_track_button"]', '.player-controls__btn-next'],
+      prev: ['[data-testid="previous_track_button"]', '.player-controls__btn-prev'],
+      play: ['[data-testid="play_button_pause"]', '[data-testid="play_button_play"]', '.player-controls__btn-play'],
+      shuffle: ['[data-testid="shuffle_play_button_on"]', '[data-testid="shuffle_play_button_off"]', '.player-controls__btn-shuffle'],
+      repeat: [
+        '[data-testid="repeat_button_on"]',
+        '[data-testid="repeat_button_all"]',
+        '[data-testid="repeat_button_one"]',
+        '[data-testid="repeat_button_off"]',
+        '.player-controls__btn-repeat'
+      ],
       keys: { next: { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true }, prev: { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true } }
     }
   };
@@ -394,6 +418,7 @@
       paused: Boolean(media.paused),
       position: Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0,
       duration: Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0,
+      positionAt: Date.now(),
       volume: Number.isFinite(media.volume) ? media.volume : 1,
       muted: Boolean(media.muted)
     };
@@ -406,13 +431,20 @@
     // DOM query from this world cannot reach. Prefer it when it reports a live
     // element; fall back to the element found here.
     const info = bridgedMedia() || (local ? localMediaState(local) : null);
-    const title = (meta.title || '').trim() || textFrom(site.title) || cleanDocumentTitle() || 'Unknown track';
+    const duration = info ? info.duration : 0;
+    const position = info ? info.position : 0;
+    const positionAt = info && Number.isFinite(info.positionAt) && info.positionAt > 0 ? info.positionAt : Date.now();
+    const paused = info ? info.paused : meta.playbackState ? meta.playbackState !== 'playing' : true;
+    const sessionMeta = Boolean((meta.title || '').trim() || (meta.artist || '').trim());
+    const activeMedia = Boolean(info && (!paused || duration > 0 || position > 0));
+    const title =
+      (meta.title || '').trim() ||
+      textFrom(site.title) ||
+      (activeMedia ? cleanDocumentTitle() : '') ||
+      (sessionMeta || activeMedia ? 'Unknown track' : '');
     const artist = (meta.artist || '').trim() || textFrom(site.artist);
     const album = (meta.album || '').trim();
     const artwork = bestArtwork(meta.artwork) || imageFrom(site.artwork);
-    const paused = info ? info.paused : meta.playbackState ? meta.playbackState !== 'playing' : true;
-    const duration = info ? info.duration : 0;
-    const position = info ? info.position : 0;
     let volume = info ? info.volume : 1;
     let muted = info ? info.muted : false;
     // Yandex applies volume/mute inside its player state (Web Audio gain), so
@@ -424,7 +456,7 @@
     if (site.mute) {
       const muteButton = findClickable(site.mute);
       const label = muteButton && muteButton.getAttribute('aria-label');
-      if (label) muted = /^Turn on sound$/i.test(label);
+      if (label) muted = /^(Turn on sound|Включить звук)$/i.test(label);
     }
 
     return {
@@ -436,6 +468,7 @@
       artwork,
       duration,
       position,
+      positionAt,
       paused,
       volume,
       muted,
